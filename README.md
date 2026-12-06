@@ -5,6 +5,9 @@
 ## 주요 기능
 
 - 음원(MP3/M4A/OPUS) · 영상(MP4) 다운로드, 받기 전에 **구간만** 잘라서 저장
+- **유튜브 검색**(다운로드 탭): 입력칸에 링크 대신 검색어를 넣으면 썸네일·제목·채널·길이·조회수 목록이 나온다(`lib/widgets/search_results_panel.dart`).
+  줄을 누르면 그 영상을 열어 형식·구간·음량을 정해 받고, `음원`/`영상` 버튼은 옵션 탭의 기본 형식으로 바로 대기열에 담는다.
+  yt-dlp 의 `ytsearch` 를 재생목록 조회와 같은 길(`Backend.search`)로 부르므로 로그인·API 키가 필요 없다. 생방송은 뺀다.
 - 화질·형식 버튼마다 **예상 용량** 표시(`lib/util/size_estimate.dart`; yt-dlp 가 실제로 고르는 포맷과 같은 규칙으로 계산, 구간을 켜면 비율만큼 줄여서 표시)
 - **음량 조절**(소리가 작은 음원용): 다운로드 탭(음원)과 편집 탭 둘 다에서 `그대로 / 직접 조절(-30~+20 dB) / 자동으로 키우기(기본 -14 LUFS, 옵션 탭에서 -24~-8 로 조절)` 선택
   (`lib/widgets/gain_selector.dart`, 인자는 `lib/backend/gain_args.dart` 한 곳에서 만들어 Windows·Android 가 공유).
@@ -34,7 +37,7 @@
 
 | 위치 | 역할 |
 |---|---|
-| `lib/screens`, `lib/widgets` | 공통 UI (링크 조회 → 음원/영상 선택 → 구간 선택 → 다운로드) |
+| `lib/screens`, `lib/widgets` | 공통 UI (검색·링크 조회 → 음원/영상 선택 → 구간 선택 → 다운로드) |
 | `lib/backend/ytdlp_args.dart` | 두 플랫폼이 똑같이 쓰는 yt-dlp 인자 생성 + 진행률 해석 |
 | `lib/backend/desktop_backend.dart` | Windows: `%LOCALAPPDATA%\YTDL\bin` 의 yt-dlp / ffmpeg / deno 를 직접 실행. 첫 실행 때 자동으로 내려받고 하루 한 번 yt-dlp 업데이트 |
 | `lib/backend/android_backend.dart` + `android/.../MainActivity.kt` | Android: youtubedl-android(yt-dlp+python+ffmpeg 내장)를 플랫폼 채널로 호출. 결과는 MediaStore 로 `Music/YTDL`, `Movies/YTDL` 에 저장(권한 불필요). 이미 받은 파일을 다시 자를 때는 내장 `libffmpeg.so` 를 직접 실행(`LD_LIBRARY_PATH` 에 `ffmpeg/usr/lib`, `python/usr/lib`, 앱 네이티브 폴더 지정) |

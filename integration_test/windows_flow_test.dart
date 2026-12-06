@@ -115,7 +115,7 @@ void main() {
 
     // 2) 링크 조회 + 예상 용량 표시
     await t.enterText(find.byType(TextField).first, _url);
-    await tapIt(t, find.byTooltip('조회'));
+    await tapIt(t, find.byTooltip('검색'));
     // 제목·썸네일은 간단 정보로 먼저 뜬다. 전체 조회가 끝나(?? 가 사라질) 때까지 기다린다.
     await pumpUntil(t,
         () => find.text('Me at the zoo').evaluate().isNotEmpty && find.textContaining('??').evaluate().isEmpty,

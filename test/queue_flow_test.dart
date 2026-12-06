@@ -105,7 +105,7 @@ void main() {
         find.byType(TextField),
         'https://www.youtube.com/playlist?list=PLtest',
       );
-      await tester.tap(find.byTooltip('조회'));
+      await tester.tap(find.byTooltip('검색'));
       await tester.pumpAndSettle();
 
       expect(find.text('내 재생목록'), findsOneWidget);
@@ -149,7 +149,7 @@ void main() {
       final backend = await start(tester);
 
       await tester.enterText(find.byType(TextField), 'https://youtu.be/demo');
-      await tester.tap(find.byTooltip('조회'));
+      await tester.tap(find.byTooltip('검색'));
       await tester.pumpAndSettle();
       expect(find.text('영상 제목'), findsWidgets);
 

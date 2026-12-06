@@ -11,6 +11,20 @@ String? findYoutubeUrl(String? text) {
   return _youtubeRe.firstMatch(text)?.group(0);
 }
 
+final _bareYoutubeRe = RegExp(
+  r'^(?:(?:www|m|music)\.)?(?:youtube\.com|youtu\.be)/\S+$',
+  caseSensitive: false,
+);
+
+/// 입력칸에 적은 글이 링크면 그 주소, 아니면(검색어면) null.
+/// `youtu.be/…` 처럼 앞의 https:// 를 빼고 적은 유튜브 주소도 링크로 본다.
+String? linkFromInput(String text) {
+  final t = text.trim();
+  final m = RegExp(r'https?://[^\s]+').firstMatch(t);
+  if (m != null) return m.group(0);
+  return _bareYoutubeRe.hasMatch(t) ? 'https://$t' : null;
+}
+
 /// 주소의 `list=` 재생목록 ID. 없거나, 받을 수 없는 종류면 null.
 /// (RD… 는 유튜브가 즉석에서 만드는 "믹스"라 끝이 없고, WL·LL 은 로그인이 필요한 개인 목록이다.)
 String? playlistIdOf(String url) {

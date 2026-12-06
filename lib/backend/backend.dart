@@ -66,6 +66,27 @@ abstract class Backend {
   Future<PlaylistInfo> fetchPlaylist(String url, {int limit = 200}) =>
       throw UnimplementedError();
 
+  /// 유튜브에서 검색한다. yt-dlp 는 검색(`ytsearch20:검색어`)도 재생목록처럼 돌려준다.
+  /// 생방송은 받을 수 없으니 뺀다.
+  Future<SearchResults> search(
+    String query, {
+    int limit = SearchResults.pageSize,
+  }) async {
+    final p = await fetchPlaylist('ytsearch$limit:$query', limit: limit);
+    final seen = <String>{};
+    return SearchResults(
+      query: query,
+      limit: limit,
+      entries: [
+        for (final e in p.entries)
+          if (!e.isLive && seen.add(e.id)) e,
+      ],
+      hasMore:
+          p.entries.length + p.skipped >= limit &&
+          limit < SearchResults.maxResults,
+    );
+  }
+
   /// 원본 음량을 측정하고 목표 음량까지 필요한 dB를 반환한다.
   Future<double> measureGain(
     String source,

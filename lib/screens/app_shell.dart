@@ -106,6 +106,7 @@ class _AppShellState extends State<AppShell> {
           settings: _settings,
           queue: _queue,
           onOpenQueue: () => setState(() => _index = _tabQueue),
+          active: _index == _tabHome,
         ),
         QueuePage(
           queue: _queue,

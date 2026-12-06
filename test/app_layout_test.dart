@@ -79,9 +79,9 @@ void main() {
           find.byType(NavigationBar),
           wide ? findsNothing : findsOneWidget,
         );
-        expect(find.text('저장할 영상 링크를 입력하세요'), findsOneWidget);
+        expect(find.text('저장할 영상을 검색하거나 링크를 붙여넣으세요'), findsOneWidget);
         await tester.enterText(find.byType(TextField), 'https://youtu.be/demo');
-        await tester.tap(find.byTooltip('조회'));
+        await tester.tap(find.byTooltip('검색'));
         await tester.pumpAndSettle();
         final title = tester.getRect(find.text('영상 제목'));
         final options = tester.getRect(find.text('저장 옵션'));

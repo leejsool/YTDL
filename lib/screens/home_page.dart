@@ -20,6 +20,7 @@ import '../widgets/gain_selector.dart';
 import '../widgets/loading_stripes.dart';
 import '../widgets/playlist_panel.dart';
 import '../widgets/range_preview.dart';
+import '../widgets/search_results_panel.dart';
 import '../widgets/sliding_choice.dart';
 import '../widgets/trim_selector.dart';
 import '../widgets/pill_button.dart';
@@ -35,7 +36,11 @@ class HomePage extends StatefulWidget {
     required this.settings,
     required this.queue,
     this.onOpenQueue,
+    this.active = true,
   });
+
+  /// 지금 보이는 탭인가(Android 뒤로 가기로 검색 결과에 돌아가는 데 쓴다).
+  final bool active;
 
   final Backend backend;
 
@@ -74,6 +79,7 @@ class _HomePageState extends State<HomePage> {
   // 영상 정보
   MediaInfo? _info;
   bool _fetching = false;
+  bool _fetchingList = false; // 영상 하나가 아니라 검색·재생목록을 조회하는 중
   String _fetchUrl = '';
   int _fetchGen = 0; // 조회 중에 새 주소를 넣으면 이전 조회 결과는 버리기 위한 번호
   // 조회가 끝나기 전에 먼저 보여 주는 간단 정보(제목·채널·썸네일), 그리고 최근 조회 결과 캐시.
@@ -86,6 +92,24 @@ class _HomePageState extends State<HomePage> {
 
   /// 지금 보는 영상이 들어 있는 재생목록 ID(있으면 "재생목록 보기" 를 권한다).
   String? _hintListId;
+
+  // 검색
+  SearchResults? _search;
+  bool _searchingMore = false;
+  final _scroll = ScrollController();
+
+  /// 영상을 열기 전 검색 결과의 스크롤 위치(돌아올 때 그대로 되돌린다).
+  double _resultsOffset = 0;
+
+  /// 영상 하나를 조회하는 중(정보가 아직 없다).
+  bool get _loadingVideo => _info == null && _fetching && !_fetchingList;
+
+  /// 화면에 검색 결과 목록이 보이는 상태인가. 결과에서 영상을 열면 목록은 잠시 숨는다.
+  bool get _showResults =>
+      _search != null && _info == null && !_loadingVideo;
+
+  /// 검색 결과에서 연 영상을 보고 있어서 목록으로 돌아갈 수 있는가.
+  bool get _canGoBack => _search != null && !_showResults && !_downloading;
 
   // 옵션
   MediaKind _kind = MediaKind.audio;
@@ -121,6 +145,7 @@ class _HomePageState extends State<HomePage> {
   void dispose() {
     widget.settings.removeListener(_onSettings);
     _urlCtl.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -188,6 +213,8 @@ class _HomePageState extends State<HomePage> {
   void _clearUrl() {
     _urlCtl.clear();
     if (_playlist != null) setState(() => _playlist = null);
+    // 검색 결과에서 연 영상을 보는 중이면 돌아갈 수 있게 결과를 남겨 둔다.
+    if (_search != null && _info == null) setState(() => _search = null);
     if (_fetching) {
       _fetchGen++;
       setState(() {
@@ -206,22 +233,33 @@ class _HomePageState extends State<HomePage> {
   Future<void> _fetch() async {
     if (!_ready || _downloading) return;
     final raw = _urlCtl.text.trim();
-    final url = _urlRe.firstMatch(raw)?.group(0);
+    final url = linkFromInput(raw);
     final gen = ++_fetchGen;
-    if (url == null) {
+    if (raw.isEmpty) {
       setState(() {
         _fetching = false;
         _quick = null;
-        _fetchError = '올바른 링크(https://…)를 입력해 주세요.';
+        _fetchError = '검색어나 유튜브 링크를 입력해 주세요.';
       });
       return;
     }
     FocusManager.instance.primaryFocus?.unfocus();
+    // 링크가 아니면 검색어로 본다.
+    if (url == null) {
+      await _startSearch(raw.replaceAll(RegExp(r'\s+'), ' '), gen);
+      return;
+    }
+    _search = null;
     // 재생목록 주소는 영상 목록만 읽어서 고르는 화면을 보여 준다.
     if (isPlaylistOnlyUrl(url)) {
       await _fetchPlaylist(url, gen);
       return;
     }
+    await _fetchVideo(url, gen);
+  }
+
+  /// 영상 하나를 조회한다. 검색 결과에서 골랐으면 이미 아는 제목·썸네일을 [quick] 으로 넘긴다.
+  Future<void> _fetchVideo(String url, int gen, {MediaInfo? quick}) async {
     // 최근 30분 안에 조회한 영상이면 바로 보여 준다(소리 주소는 몇 시간 동안 유효).
     final cached = _infoCache[url];
     if (cached != null && DateTime.now().difference(cached.$2).inMinutes < 30) {
@@ -248,10 +286,11 @@ class _HomePageState extends State<HomePage> {
       _playlist = null;
       _hintListId = playlistIdOf(url);
       _fetching = true;
+      _fetchingList = false;
       _fetchUrl = url;
       _trimOn = false;
       _fetchError = null;
-      _quick = quickInfoFromId(url); // 썸네일은 영상 ID 만으로 바로 띄운다
+      _quick = quick ?? quickInfoFromId(url); // 썸네일은 영상 ID 만으로 바로 띄운다
       _info = null;
       _result = null;
       _dlError = null;
@@ -259,13 +298,15 @@ class _HomePageState extends State<HomePage> {
       _savedVideo = null;
     });
     // 전체 조회(수 초)와 동시에 제목·썸네일만 먼저 가져와 보여 준다.
-    unawaited(
-      fetchQuickInfo(url).then((q) {
-        if (q != null && mounted && gen == _fetchGen && _info == null) {
-          setState(() => _quick = q);
-        }
-      }),
-    );
+    if (quick == null) {
+      unawaited(
+        fetchQuickInfo(url).then((q) {
+          if (q != null && mounted && gen == _fetchGen && _info == null) {
+            setState(() => _quick = q);
+          }
+        }),
+      );
+    }
     try {
       final info = await _b.fetchInfo(url);
       if (!mounted) return;
@@ -307,6 +348,7 @@ class _HomePageState extends State<HomePage> {
   Future<void> _fetchPlaylist(String url, int gen) async {
     setState(() {
       _fetching = true;
+      _fetchingList = true;
       _fetchUrl = url;
       _fetchError = null;
       _quick = null;
@@ -333,6 +375,128 @@ class _HomePageState extends State<HomePage> {
     } finally {
       if (mounted && gen == _fetchGen) setState(() => _fetching = false);
     }
+  }
+
+  /// 유튜브에서 검색해 썸네일·제목 목록을 띄운다.
+  Future<void> _startSearch(String query, int gen) async {
+    setState(() {
+      _fetching = true;
+      _fetchingList = true;
+      _fetchError = null;
+      _search = null;
+      _quick = null;
+      _info = null;
+      _playlist = null;
+      _hintListId = null;
+      _result = null;
+      _dlError = null;
+      _saved = null;
+      _savedVideo = null;
+    });
+    _jumpTo(0);
+    try {
+      final r = await _b.search(query);
+      if (!mounted || gen != _fetchGen) return;
+      setState(() {
+        if (r.entries.isEmpty) {
+          _fetchError = "'$query' 검색 결과가 없어요. 다른 말로 찾아보세요.";
+        } else {
+          _search = r;
+        }
+      });
+    } catch (e) {
+      if (mounted && gen == _fetchGen) setState(() => _fetchError = _msg(e));
+    } finally {
+      if (mounted && gen == _fetchGen) setState(() => _fetching = false);
+    }
+  }
+
+  /// 검색 결과를 더 불러와 뒤에 붙인다.
+  Future<void> _searchMore() async {
+    final s = _search;
+    if (s == null || _searchingMore) return;
+    setState(() => _searchingMore = true);
+    try {
+      final more = await _b.search(
+        s.query,
+        limit: s.limit + SearchResults.pageSize,
+      );
+      // 그 사이 다른 검색을 했으면 버린다.
+      if (mounted && identical(_search, s)) {
+        setState(() => _search = s.merge(more));
+      }
+    } catch (e) {
+      if (mounted && identical(_search, s)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('더 불러오지 못했어요: ${_msg(e)}')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _searchingMore = false);
+    }
+  }
+
+  /// 검색 결과에서 고른 영상을 연다(링크를 넣고 조회한 것과 같다).
+  void _openResult(PlaylistEntry e) {
+    if (!_ready || _downloading) return;
+    _resultsOffset = _scroll.hasClients ? _scroll.offset : 0;
+    FocusManager.instance.primaryFocus?.unfocus();
+    unawaited(
+      _fetchVideo(
+        e.url,
+        ++_fetchGen,
+        quick: MediaInfo(
+          id: e.id,
+          title: e.title,
+          uploader: e.uploader,
+          url: e.url,
+          durationSeconds: 0,
+          thumbnail: e.thumbnail,
+        ),
+      ),
+    );
+    _jumpTo(0);
+  }
+
+  /// 검색 결과 목록으로 돌아간다.
+  void _backToResults() {
+    if (!_canGoBack) return;
+    _fetchGen++; // 조회 중이었다면 그 결과는 버린다
+    setState(() {
+      _fetching = false;
+      _fetchError = null;
+      _quick = null;
+      _info = null;
+      _hintListId = null;
+      _result = null;
+      _dlError = null;
+      _saved = null;
+      _savedVideo = null;
+    });
+    _jumpTo(_resultsOffset);
+  }
+
+  /// 화면이 새로 그려진 다음 스크롤 위치를 옮긴다.
+  void _jumpTo(double offset) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      _scroll.jumpTo(
+        offset.clamp(0.0, _scroll.position.maxScrollExtent).toDouble(),
+      );
+    });
+  }
+
+  /// 검색 결과에서 바로 받기: 옵션 탭의 기본 형식으로 대기열에 담는다.
+  void _enqueueResult(PlaylistEntry e, MediaKind kind) {
+    widget.queue.addPlaylistEntries(
+      [e],
+      DownloadOptions(
+        kind: kind,
+        audioFormat: widget.settings.audioFormat,
+        maxHeight: widget.settings.maxHeight,
+      ),
+    );
+    _showQueued(1);
   }
 
   void _openQueueAction() => widget.onOpenQueue?.call();
@@ -472,6 +636,17 @@ class _HomePageState extends State<HomePage> {
   // ------------------------------------------------------------------ UI
   @override
   Widget build(BuildContext context) {
+    // Android 의 뒤로 가기: 검색 결과에서 연 영상이면 앱을 닫지 않고 목록으로 돌아간다.
+    return PopScope(
+      canPop: !(widget.active && _canGoBack),
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && widget.active) _backToResults();
+      },
+      child: _buildPage(),
+    );
+  }
+
+  Widget _buildPage() {
     return LayoutBuilder(
       builder: (context, box) {
         final wide = box.maxWidth >= 590;
@@ -481,6 +656,7 @@ class _HomePageState extends State<HomePage> {
           children: [
             Expanded(
               child: SingleChildScrollView(
+                controller: _scroll,
                 child: Center(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 1080),
@@ -541,7 +717,7 @@ class _HomePageState extends State<HomePage> {
               ),
               const SizedBox(height: 4),
               Text(
-                '유튜브 링크를 음원이나 영상으로 저장하세요.',
+                '유튜브를 검색하거나 링크를 넣어 음원이나 영상으로 저장하세요.',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
@@ -602,8 +778,7 @@ class _HomePageState extends State<HomePage> {
   Widget _buildMain(bool wide) {
     final info = _info;
     // 조회 중에도 화면 구성을 미리 보여 준다(흐리게, 누를 수 없게). 아직 모르는 값은 ?? 로 표시한다.
-    final loading =
-        info == null && _fetching && !isPlaylistOnlyUrl(_fetchUrl);
+    final loading = _loadingVideo;
     final shown =
         info ??
         (loading
@@ -636,6 +811,30 @@ class _HomePageState extends State<HomePage> {
             onAdd: _enqueuePlaylist,
           ),
         ],
+        if (_showResults) ...[
+          const SizedBox(height: 16),
+          SearchResultsPanel(
+            results: _search!,
+            settings: widget.settings,
+            queue: widget.queue,
+            wide: wide,
+            loadingMore: _searchingMore,
+            onOpen: _openResult,
+            onAdd: _enqueueResult,
+            onMore: _searchMore,
+          ),
+        ] else if (_search != null)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: TextButton.icon(
+                onPressed: _canGoBack ? _backToResults : null,
+                icon: const Icon(Icons.arrow_back, size: 18),
+                label: const Text('검색 결과로 돌아가기'),
+              ),
+            ),
+          ),
         // 이 영상이 재생목록 안에서 열렸다면 목록 전체를 받을 수 있다고 알려 준다.
         if (info != null && _hintListId != null && _playlist == null)
           Align(
@@ -674,7 +873,10 @@ class _HomePageState extends State<HomePage> {
             _buildOptions(shown, loading: loading),
           ],
         ],
-        if (info == null && !_fetching && _playlist == null)
+        if (info == null &&
+            !_fetching &&
+            _playlist == null &&
+            _search == null)
           Padding(
             padding: const EdgeInsets.only(top: 18),
             child: _buildEmpty(),
@@ -702,7 +904,7 @@ class _HomePageState extends State<HomePage> {
             ),
             const SizedBox(height: 12),
             Text(
-              '저장할 영상 링크를 입력하세요',
+              '저장할 영상을 검색하거나 링크를 붙여넣으세요',
               style: theme.textTheme.titleSmall,
               textAlign: TextAlign.center,
             ),
@@ -738,7 +940,7 @@ class _HomePageState extends State<HomePage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('유튜브 링크', style: theme.textTheme.labelLarge),
+        Text('유튜브 검색 또는 링크', style: theme.textTheme.labelLarge),
         const SizedBox(height: 6),
         Row(
           children: [
@@ -746,21 +948,20 @@ class _HomePageState extends State<HomePage> {
               child: TextField(
                 controller: _urlCtl,
                 enabled: !_downloading,
-                keyboardType: TextInputType.url,
-                textInputAction: TextInputAction.go,
+                textInputAction: TextInputAction.search,
                 decoration: InputDecoration(
-                  // 안내 문구는 글자를 한 자라도 치면 사라진다. 링크 아이콘도 안내 문구의 일부로 같이 사라진다.
+                  // 안내 문구는 글자를 한 자라도 치면 사라진다. 돋보기 아이콘도 안내 문구의 일부로 같이 사라진다.
                   hint: Row(
                     children: [
                       Icon(
-                        Icons.link,
+                        Icons.search,
                         size: 20,
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          '여기에 유튜브 주소를 입력하세요',
+                          '검색어나 유튜브 주소를 입력하세요',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodyMedium?.copyWith(
@@ -787,7 +988,7 @@ class _HomePageState extends State<HomePage> {
                           if (value.text.isNotEmpty)
                             _smallIconButton(
                               Icons.close,
-                              '주소 모두 지우기',
+                              '모두 지우기',
                               _downloading ? null : _clearUrl,
                             ),
                           _smallIconButton(
@@ -806,7 +1007,7 @@ class _HomePageState extends State<HomePage> {
             const SizedBox(width: 8),
             PillButton(
               onPressed: _downloading ? null : _fetch,
-              tooltip: '조회',
+              tooltip: '검색',
               icon: const Icon(Icons.search, size: 20),
             ),
           ],
@@ -1265,9 +1466,9 @@ class _HomePageState extends State<HomePage> {
             : '다운로드',
       ),
     );
-    final loading =
-        info == null && _fetching && !isPlaylistOnlyUrl(_fetchUrl);
-    final playlistMode = _playlist != null;
+    final loading = _loadingVideo;
+    // 재생목록·검색 결과 화면에서는 받기 버튼이 목록 안에 있다.
+    final listMode = _playlist != null || _showResults;
     final queueButton = PillButton(
       onPressed: info == null || _downloading || _fetching
           ? null
@@ -1334,8 +1535,7 @@ class _HomePageState extends State<HomePage> {
                           const SizedBox(width: 12),
                           Flexible(child: summary),
                         ],
-                        // 재생목록 화면에서는 담기 버튼이 목록 카드 안에 있다.
-                        if (!playlistMode) ...[
+                        if (!listMode) ...[
                           const SizedBox(width: 12),
                           queueButton,
                           const SizedBox(width: 8),
@@ -1349,8 +1549,8 @@ class _HomePageState extends State<HomePage> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         _buildSaveLocation(),
-                        if (!playlistMode) const SizedBox(height: 8),
-                        if (playlistMode)
+                        if (!listMode) const SizedBox(height: 8),
+                        if (listMode)
                           const SizedBox.shrink()
                         else if (summary == null)
                           button

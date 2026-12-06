@@ -144,6 +144,8 @@ class PlaylistEntry {
     this.uploader = '',
     this.durationSeconds,
     this.thumbnail,
+    this.viewCount,
+    this.isLive = false,
   });
 
   final String id;
@@ -152,6 +154,46 @@ class PlaylistEntry {
   final String uploader;
   final int? durationSeconds;
   final String? thumbnail;
+  final int? viewCount;
+
+  /// 지금 생방송 중이거나 아직 시작하지 않은 방송(끝이 없어서 받을 수 없다).
+  final bool isLive;
+}
+
+/// 유튜브 검색 결과.
+class SearchResults {
+  const SearchResults({
+    required this.query,
+    required this.limit,
+    required this.entries,
+    this.hasMore = false,
+  });
+
+  /// 한 번에 더 불러오는 개수와, 최대로 불러오는 개수.
+  static const pageSize = 20;
+  static const maxResults = 100;
+
+  final String query;
+
+  /// 지금까지 요청한 개수("더 보기" 는 여기에 [pageSize] 를 더해 다시 찾는다).
+  final int limit;
+  final List<PlaylistEntry> entries;
+  final bool hasMore;
+
+  /// 이미 보이는 순서는 그대로 두고 [more] 에서 새로 나온 영상만 뒤에 붙인다.
+  SearchResults merge(SearchResults more) {
+    final seen = {for (final e in entries) e.id};
+    return SearchResults(
+      query: query,
+      limit: more.limit,
+      entries: [
+        ...entries,
+        for (final e in more.entries)
+          if (seen.add(e.id)) e,
+      ],
+      hasMore: more.hasMore,
+    );
+  }
 }
 
 class PlaylistInfo {
@@ -204,6 +246,8 @@ class PlaylistInfo {
           uploader: (e['uploader'] ?? e['channel'] ?? '').toString(),
           durationSeconds: (e['duration'] as num?)?.round(),
           thumbnail: thumb ?? 'https://i.ytimg.com/vi/$id/mqdefault.jpg',
+          viewCount: (e['view_count'] as num?)?.round(),
+          isLive: e['live_status'] == 'is_live' || e['live_status'] == 'is_upcoming',
         ),
       );
     }
