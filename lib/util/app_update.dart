@@ -6,7 +6,7 @@ import 'dart:io';
 ///
 /// 릴리스 파일 이름 규칙(지키지 않으면 못 찾는다):
 ///  - Windows : `YTDL-<버전>-windows-setup.exe`
-///  - Android : `YTDL-<버전>-android-arm64.apk`, `YTDL-<버전>-android-armv7.apk`
+///  - Android : `YTDL-<버전>-android-arm64.apk` (1.0.2 부터 arm64 만 올린다)
 class UpdateException implements Exception {
   UpdateException(this.message);
   final String message;

@@ -66,6 +66,11 @@ android {
     buildTypes {
         release {
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // Flutter 가 릴리스에서 켜는 R8(코드 축소)을 끈다. youtubedl-android 가 쓰는 commons-compress 는
+            // 클래스를 리플렉션으로 만드는데, R8 이 그 생성자를 지워 엔진(파이썬) 압축 풀기가 실패한다.
+            // 디버그 빌드에서는 안 나타나고, 엔진이 이미 풀려 있는 기기에서도 안 보인다.
+            isMinifyEnabled = false
+            isShrinkResources = false
         }
     }
 }

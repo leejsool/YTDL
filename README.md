@@ -48,7 +48,7 @@
 
 ```powershell
 .\build_android.ps1            # 디버그 APK -> build\app\outputs\flutter-apk\app-debug.apk
-.\build_android.ps1 -Release   # 릴리스 APK (ABI 별 분리)
+.\build_android.ps1 -Release   # 릴리스 APK (arm64 전용)
 flutter build windows          # Visual Studio(C++ 데스크톱 워크로드) 설치 필요
 .\tool\build_installer.ps1     # Windows 설치 파일 -> build\installer\YTDL-<버전>-windows-setup.exe (Inno Setup 6 필요, installer\ytdl.iss)
 ```
@@ -66,7 +66,7 @@ C:\android\sdk\platform-tools\adb.exe install -r build\app\outputs\flutter-apk\a
 ```
 
 받은 파일은 폰의 `Music/YTDL`(음원), `Movies/YTDL`(영상)에 저장된다. 유튜브 앱에서 "공유 → YTDL" 로 링크를 바로 보낼 수 있다.
-디버그 APK 는 크다(약 235MB). 배포용은 `.\build_android.ps1 -Release` 로 ABI 별 APK 를 만든다.
+디버그 APK 는 크다(약 235MB). 배포용은 `.\build_android.ps1 -Release` 로 만든다(arm64 전용).
 
 ## Windows 앱 자동 테스트
 
