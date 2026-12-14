@@ -6,6 +6,7 @@ import 'dart:isolate';
 import '../models.dart';
 import '../util/names.dart';
 import '../util/oembed.dart';
+import '../util/watch_info.dart';
 import 'gain_args.dart';
 import 'ytdlp_args.dart';
 import 'android_backend.dart';
@@ -25,6 +26,18 @@ abstract class Backend {
   Future<void> prepare(SetupCallback onStatus);
 
   Future<MediaInfo> fetchInfo(String url);
+
+  /// 제목은 작은 oEmbed 응답으로, 길이는 공개 페이지에서 도착하는 대로 표시한다.
+  void loadQuickInfo(String url, void Function(MediaInfo) onInfo) {
+    for (final request in [fetchQuickInfo(url), fetchWatchInfo(url)]) {
+      unawaited(request.then((info) {
+        if (info != null) onInfo(info);
+      }));
+    }
+  }
+
+  /// 주소 입력 화면이 열려 있는 동안 다음 조회를 미리 준비한다.
+  Future<void> setInfoStandby(bool enabled) async {}
 
   // ---------------------------------------------------------------- 엔진 업데이트와 작업이 겹치지 않게
   int _engineBusy = 0;

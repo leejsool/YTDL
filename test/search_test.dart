@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ytdl/backend/backend.dart';
@@ -8,6 +9,7 @@ import 'package:ytdl/main.dart';
 import 'package:ytdl/models.dart';
 import 'package:ytdl/util/youtube_url.dart';
 import 'package:ytdl/widgets/search_results_panel.dart';
+import 'package:ytdl/widgets/trim_selector.dart';
 
 class _Backend extends Backend {
   final listed = <String>[];
@@ -94,7 +96,84 @@ class _Backend extends Backend {
   Future<String> updateEngine() async => '';
 }
 
+class _StartupBackend extends _Backend {
+  final preparing = Completer<void>();
+  final details = Completer<MediaInfo>();
+  final quick = <String, void Function(MediaInfo)>{};
+  int audioRequests = 0;
+
+  @override
+  Future<void> prepare(SetupCallback onStatus) => preparing.future;
+
+  @override
+  void loadQuickInfo(String url, void Function(MediaInfo) onInfo) {
+    quick[url] = onInfo;
+  }
+
+  @override
+  Future<MediaInfo> fetchInfo(String url) {
+    fetched.add(url);
+    return details.future;
+  }
+
+  @override
+  Future<String> previewFull(String url, {String? audioUrl, bool exact = false}) async {
+    audioRequests++;
+    return '';
+  }
+}
+
 void main() {
+  testWidgets('클립보드 영상은 엔진 준비 전 표시하고 조회 중 고른 구간을 유지한다', (tester) async {
+    const url = 'https://youtu.be/jNQXAC9IVRw';
+    MediaInfo video(String title, int seconds) => MediaInfo(
+      id: 'jNQXAC9IVRw',
+      title: title,
+      uploader: '채널',
+      url: url,
+      durationSeconds: seconds,
+    );
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.getData') return {'text': url};
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    SharedPreferences.setMockInitialValues({});
+    final backend = _StartupBackend();
+    await tester.pumpWidget(YtdlApp(backend: backend));
+    await tester.pump();
+    expect(backend.fetched, isEmpty);
+    backend.quick[url]!(video('먼저 도착한 제목', 82));
+    await tester.pump();
+    expect(find.text('먼저 도착한 제목'), findsOneWidget);
+    expect(find.text('1:22'), findsOneWidget);
+    backend.preparing.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(backend.fetched, [url]);
+    backend.quick[url]!(video('늦게 온 제목', 0));
+    await tester.pump();
+    expect(find.text('전체 길이 · 1:22'), findsOneWidget);
+    expect(find.text('늦게 온 제목'), findsNothing);
+
+    final trim = find.text('구간 자르기');
+    await tester.ensureVisible(trim);
+    await tester.tap(trim);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(backend.audioRequests, 0);
+    tester.widget<TrimSelector>(find.byType(TrimSelector)).onChanged(8, 24);
+    await tester.pump();
+    backend.details.complete(video('최종 제목', 81));
+    await tester.pumpAndSettle();
+    expect(find.text('최종 제목'), findsOneWidget);
+    expect(find.text('잘라낼 길이 0:16  (전체 1:21)'), findsOneWidget);
+    expect(find.text('선택 구간 · 0:16'), findsOneWidget);
+    expect(backend.audioRequests, 1);
+    expect(backend.fetched, [url]);
+  });
+
   test('입력이 링크인지 검색어인지 가른다', () {
     expect(linkFromInput('아이유 밤편지'), isNull);
     expect(linkFromInput('youtube.com 이 뭐야'), isNull);
@@ -137,6 +216,47 @@ void main() {
     }
 
     Finder row(int i) => find.textContaining('결과 $i ');
+
+    testWidgets('$name: 조회 중 형식 선택, 중복 요청과 주소가 달라진 재조회', (tester) async {
+      final backend = await start(tester);
+      backend.hold = Completer();
+      Future<void> submit(String url) async {
+        await tester.enterText(find.byType(TextField), url);
+        await tester.tap(find.byTooltip('검색'));
+        await tester.pump();
+      }
+
+      const short = 'https://youtu.be/jNQXAC9IVRw?si=123';
+      await submit(short);
+      await submit(short);
+      await tester.tap(find.byTooltip('모두 지우기'));
+      await tester.pump();
+      await submit('https://youtube.com/shorts/jNQXAC9IVRw');
+      expect(backend.fetched, [short]);
+      await tester.ensureVisible(find.text('M4A'));
+      await tester.tap(find.text('M4A'));
+      await tester.pump();
+      expect(find.textContaining('M4A ·'), findsOneWidget);
+      expect(find.text('자세한 제목'), findsNothing);
+      await tester.tap(find.text('영상'));
+      await tester.pump();
+      await tester.ensureVisible(find.text('720p'));
+      await tester.tap(find.text('720p'));
+      await tester.pump();
+      expect(find.textContaining('MP4 720p'), findsOneWidget);
+      backend.hold!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('자세한 제목'), findsOneWidget);
+      expect(find.textContaining('MP4 720p'), findsOneWidget);
+
+      await submit('https://www.youtube.com/watch?v=jNQXAC9IVRw&list=PL123');
+      await tester.pumpAndSettle();
+      expect(backend.fetched, [short]);
+      expect(find.text('이 영상이 들어 있는 재생목록 전체 보기'), findsOneWidget);
+      await submit('https://youtu.be/aaaaaaaaaaa');
+      await tester.pumpAndSettle();
+      expect(backend.fetched.length, 2);
+    });
 
     testWidgets('$name: 검색 → 영상 열기 → 결과로 돌아가기', (tester) async {
       final backend = await start(tester);

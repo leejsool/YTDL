@@ -151,21 +151,15 @@ class DesktopBackend extends Backend {
     final last = _prefs!.getInt('lastUpdateCheck') ?? 0;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - last > const Duration(days: 1).inMilliseconds) {
-      scheduleEngineUpdate(() async {
-        await Process.run(_ytdlp, [
-          '-U',
-        ], environment: _env).timeout(const Duration(seconds: 60));
-        await _prefs!.setInt('lastUpdateCheck', now);
-      });
+      scheduleEngineUpdate(
+        () => _withoutStandby(() async {
+          await Process.run(_ytdlp, [
+            '-U',
+          ], environment: _env).timeout(const Duration(seconds: 60));
+          await _prefs!.setInt('lastUpdateCheck', now);
+        }),
+      );
     }
-
-    // yt-dlp 는 컴퓨터를 켠 뒤 처음 실행할 때 유난히 느리다(파일 40MB 를 읽어 들이고 백신이 검사한다).
-    // 미리 한 번 헛돌려 두면 첫 조회가 그만큼 빨라진다.
-    unawaited(
-      withEngine(
-        () => Process.run(_ytdlp, ['--version'], environment: _env),
-      ).then<void>((_) {}, onError: (Object _) {}),
-    );
   }
 
   /// 앱이 중간에 꺼져서 남은 작업 폴더를 지운다(하루 지난 것).
@@ -265,28 +259,112 @@ class DesktopBackend extends Backend {
   }
 
   // ---------------------------------------------------------------- 정보
+  List<String> get _infoArgs => [
+    ..._common,
+    '--no-playlist',
+    '--extractor-args',
+    'youtube:skip=hls',
+    '--dump-single-json',
+  ];
+
+  // --batch-file - 는 표준 입력이 닫힐 때까지 URL을 기다린다.
+  // 주소를 넣기 전에 실행 파일 압축 해제와 초기화를 마치도록 한 개만 준비한다.
+  Future<Process?>? _standby;
+  bool _standbyEnabled = false;
+  int _updating = 0;
+
+  @override
+  Future<void> setInfoStandby(bool enabled) async {
+    _standbyEnabled = enabled;
+    if (enabled) {
+      _prepareNextInfo();
+    } else {
+      await _releaseStandby();
+    }
+  }
+
+  void _prepareNextInfo() {
+    if (!_standbyEnabled || _updating > 0) return;
+    _standby ??= _startStandby();
+  }
+
+  Future<Process?> _startStandby() async {
+    try {
+      return await Process.start(
+        _ytdlp,
+        [..._infoArgs, '--batch-file', '-'],
+        environment: _env,
+      );
+    } on ProcessException {
+      return null;
+    }
+  }
+
+  Future<Process?>? _takeStandby() {
+    final pending = _standby;
+    _standby = null;
+    return pending;
+  }
+
+  Future<void> _releaseStandby() async {
+    final process = await _takeStandby();
+    if (process != null) await _finishStandby(process, null);
+  }
+
+  // Windows에서는 실행 중인 파일을 바꿀 수 없으므로 먼저 대기를 끝낸다.
+  Future<T> _withoutStandby<T>(Future<T> Function() update) async {
+    _updating++;
+    try {
+      await _releaseStandby();
+      return await update();
+    } finally {
+      _updating--;
+      _prepareNextInfo();
+    }
+  }
+
+  Future<ProcessResult?> _finishStandby(Process process, String? url) async {
+    try {
+      if (url != null) process.stdin.add(utf8.encode('$url\n'));
+      const decoder = Utf8Decoder(allowMalformed: true);
+      final logs = await Future.wait([
+        process.stdout.transform(decoder).join(),
+        process.stderr.transform(decoder).join(),
+        process.stdin.close().then((_) => ''),
+      ], eagerError: true);
+      final code = await process.exitCode;
+      return ProcessResult(process.pid, code, logs[0], logs[1]);
+    } on IOException {
+      // 대기 중에 프로세스가 종료됐으면 일반 조회로 복구한다.
+      process.kill();
+      await process.exitCode;
+      return null;
+    }
+  }
+
   @override
   Future<MediaInfo> fetchInfo(String url) =>
       withEngine(() => _fetchInfo(url));
 
   Future<MediaInfo> _fetchInfo(String url) async {
-    final r = await Process.run(
+    ProcessResult? r;
+    if (!url.contains(RegExp(r'\s'))) {
+      final process = await _takeStandby();
+      if (process != null) {
+        r = await _finishStandby(process, url);
+      }
+    }
+    _prepareNextInfo();
+    r ??= await Process.run(
       _ytdlp,
-      [
-        ..._common,
-        '--no-playlist',
-        // HLS 목록은 쓰지 않는다(받아 오는 데 0.5초쯤 걸리고 JSON 만 커진다).
-        '--extractor-args',
-        'youtube:skip=hls',
-        '--dump-single-json',
-        url,
-      ],
+      [..._infoArgs, '--', url],
       environment: _env,
       stdoutEncoding: utf8,
       stderrEncoding: utf8,
     );
-    if (r.exitCode != 0)
+    if (r.exitCode != 0) {
       throw Exception(_summarize((r.stderr as String).split('\n')));
+    }
     final raw = r.stdout as String;
     return MediaInfo.fromJson(
       jsonDecode(raw) as Map<String, dynamic>,
@@ -863,7 +941,8 @@ class DesktopBackend extends Backend {
   }
 
   @override
-  Future<String> updateEngine() => withEngine(_updateEngine);
+  Future<String> updateEngine() =>
+      withEngine(() => _withoutStandby(_updateEngine));
 
   Future<String> _updateEngine() async {
     final r = await Process.run(

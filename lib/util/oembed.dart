@@ -10,16 +10,23 @@ import '../models.dart';
 Future<MediaInfo?> fetchQuickInfo(String url) async {
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
   try {
-    final uri = Uri.https('www.youtube.com', '/oembed', {'url': url, 'format': 'json'});
+    final id = youtubeVideoId(url);
+    final uri = Uri.https('www.youtube.com', '/oembed', {
+      'url': id == null ? url : 'https://www.youtube.com/watch?v=$id',
+      'format': 'json',
+    });
     final req = await client.getUrl(uri).timeout(const Duration(seconds: 3));
     final res = await req.close().timeout(const Duration(seconds: 3));
     if (res.statusCode != 200) return null;
-    final body = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 3));
+    final body = await res
+        .transform(utf8.decoder)
+        .join()
+        .timeout(const Duration(seconds: 3));
     final j = jsonDecode(body) as Map<String, dynamic>;
     final title = (j['title'] ?? '').toString();
     if (title.isEmpty) return null;
     return MediaInfo(
-      id: '',
+      id: id ?? '',
       title: title,
       uploader: (j['author_name'] ?? '').toString(),
       url: url,
@@ -33,19 +40,29 @@ Future<MediaInfo?> fetchQuickInfo(String url) async {
   }
 }
 
-final _idRes = [
-  RegExp(r'[?&]v=([\w-]{11})'),
-  RegExp(r'youtu\.be/([\w-]{11})'),
-  RegExp(r'youtube(?:-nocookie)?\.com/(?:shorts|embed|live|v)/([\w-]{11})'),
-];
+final _videoId = RegExp(r'^[\w-]{11}$');
 
 /// 주소에서 영상 ID(11자)를 뽑는다. 못 찾으면 null.
 String? youtubeVideoId(String url) {
-  for (final re in _idRes) {
-    final m = re.firstMatch(url);
-    if (m != null) return m.group(1);
+  final uri = Uri.tryParse(url);
+  if (uri == null || !const {'http', 'https'}.contains(uri.scheme)) return null;
+  final host = uri.host;
+  final parts = uri.pathSegments;
+  String? id;
+  if (host == 'youtu.be' || host == 'www.youtu.be') {
+    id = parts.firstOrNull;
+  } else if (host == 'youtube.com' ||
+      host.endsWith('.youtube.com') ||
+      host == 'youtube-nocookie.com' ||
+      host.endsWith('.youtube-nocookie.com')) {
+    if (uri.path == '/watch') {
+      id = uri.queryParameters['v'];
+    } else if (parts.length >= 2 &&
+        const {'shorts', 'embed', 'live', 'v'}.contains(parts.first)) {
+      id = parts[1];
+    }
   }
-  return null;
+  return id != null && _videoId.hasMatch(id) ? id : null;
 }
 
 /// 네트워크 없이 영상 ID 만으로 만드는 임시 정보. 썸네일 주소는 ID 로 정해져 있어서

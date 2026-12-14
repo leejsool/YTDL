@@ -72,6 +72,7 @@ class _HomePageState extends State<HomePage> {
 
   // 엔진 준비
   bool _ready = false;
+  late Future<void> _engineReady;
   String _setupMsg = '준비 중…';
   double? _setupProgress;
   String? _setupError;
@@ -85,6 +86,7 @@ class _HomePageState extends State<HomePage> {
   // 조회가 끝나기 전에 먼저 보여 주는 간단 정보(제목·채널·썸네일), 그리고 최근 조회 결과 캐시.
   MediaInfo? _quick;
   final Map<String, (MediaInfo, DateTime)> _infoCache = {};
+  final Map<String, Future<MediaInfo>> _pendingInfo = {};
   String? _fetchError;
 
   // 재생목록
@@ -139,10 +141,13 @@ class _HomePageState extends State<HomePage> {
     _b.onSharedText = _acceptUrl;
     widget.settings.addListener(_onSettings);
     _setup();
+    unawaited(_readStartupInput());
   }
 
   @override
   void dispose() {
+    _b.onSharedText = null;
+    unawaited(_b.setInfoStandby(false));
     widget.settings.removeListener(_onSettings);
     _urlCtl.dispose();
     _scroll.dispose();
@@ -158,13 +163,17 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  Future<void> _setup() async {
+  void _setup() {
     setState(() {
       _ready = false;
       _setupError = null;
       _setupMsg = '준비 중…';
       _setupProgress = null;
     });
+    _engineReady = _prepareEngine();
+  }
+
+  Future<void> _prepareEngine() async {
     try {
       await _b.prepare((msg, p) {
         if (mounted) {
@@ -174,14 +183,11 @@ class _HomePageState extends State<HomePage> {
           });
         }
       });
-      final shared = await _b.takeInitialSharedText();
       if (!mounted) return;
+      unawaited(_b.setInfoStandby(true));
       setState(() => _ready = true);
-      if (shared != null) {
-        _acceptUrl(shared);
-      } else {
-        await _acceptClipboardOnStart();
-      }
+      // 엔진 준비 중 공유받은 재생목록·검색어는 여기서 처리한다.
+      if (!_fetching && _urlCtl.text.isNotEmpty) unawaited(_fetch());
     } catch (e) {
       if (mounted) setState(() => _setupError = _msg(e));
     }
@@ -189,7 +195,18 @@ class _HomePageState extends State<HomePage> {
 
   /// 앱을 시작할 때 클립보드에 유튜브 주소가 있으면 입력칸에 넣고 바로 조회한다.
   /// (유튜브 주소가 아니거나 클립보드를 못 읽으면 아무 일도 하지 않는다.)
-  Future<void> _acceptClipboardOnStart() async {
+  Future<void> _readStartupInput() async {
+    // 공유받은 링크가 우선이다. 엔진 준비와 동시에 읽어 첫 화면을 앞당긴다.
+    try {
+      final shared = await _b.takeInitialSharedText();
+      if (!mounted || _urlCtl.text.isNotEmpty) return;
+      if (shared != null) {
+        _acceptUrl(shared);
+        return;
+      }
+    } catch (_) {
+      // 공유 정보를 읽을 수 없는 기기에서는 클립보드만 확인한다.
+    }
     try {
       final data = await Clipboard.getData(Clipboard.kTextPlain);
       final url = findYoutubeUrl(data?.text);
@@ -231,9 +248,21 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _fetch() async {
-    if (!_ready || _downloading) return;
+    if (_downloading || _setupError != null) return;
     final raw = _urlCtl.text.trim();
     final url = linkFromInput(raw);
+    if (!_ready && (url == null || youtubeVideoId(url) == null)) return;
+    if (_loadingVideo && url != null) {
+      final id = youtubeVideoId(url);
+      if (_fetchUrl == url || (id != null && id == youtubeVideoId(_fetchUrl))) {
+        // 같은 영상의 다른 공유 링크라면 제목 조회도 다시 시작하지 않는다.
+        setState(() {
+          _fetchUrl = url;
+          _hintListId = playlistIdOf(url);
+        });
+        return;
+      }
+    }
     final gen = ++_fetchGen;
     if (raw.isEmpty) {
       setState(() {
@@ -258,10 +287,21 @@ class _HomePageState extends State<HomePage> {
     await _fetchVideo(url, gen);
   }
 
+  Future<MediaInfo> _loadInfo(String key, String url) async {
+    try {
+      final info = await _b.fetchInfo(url);
+      _infoCache[key] = (info, DateTime.now());
+      return info;
+    } finally {
+      _pendingInfo.remove(key);
+    }
+  }
+
   /// 영상 하나를 조회한다. 검색 결과에서 골랐으면 이미 아는 제목·썸네일을 [quick] 으로 넘긴다.
   Future<void> _fetchVideo(String url, int gen, {MediaInfo? quick}) async {
-    // 최근 30분 안에 조회한 영상이면 바로 보여 준다(소리 주소는 몇 시간 동안 유효).
-    final cached = _infoCache[url];
+    // 공유 주소·쇼츠·일반 주소가 같은 영상이면 진행 중인 조회와 최근 30분의 결과를 공유한다.
+    final key = youtubeVideoId(url) ?? url;
+    final cached = _infoCache[key];
     if (cached != null && DateTime.now().difference(cached.$2).inMinutes < 30) {
       setState(() {
         _playlist = null;
@@ -289,6 +329,8 @@ class _HomePageState extends State<HomePage> {
       _fetchingList = false;
       _fetchUrl = url;
       _trimOn = false;
+      _trimStart = 0;
+      _trimEnd = quick?.durationSeconds ?? 0;
       _fetchError = null;
       _quick = quick ?? quickInfoFromId(url); // 썸네일은 영상 ID 만으로 바로 띄운다
       _info = null;
@@ -297,27 +339,40 @@ class _HomePageState extends State<HomePage> {
       _saved = null;
       _savedVideo = null;
     });
-    // 전체 조회(수 초)와 동시에 제목·썸네일만 먼저 가져와 보여 준다.
+    // 길이를 이미 받았다면 나중에 도착한 제목만 있는 응답으로 덮지 않는다.
     if (quick == null) {
-      unawaited(
-        fetchQuickInfo(url).then((q) {
-          if (q != null && mounted && gen == _fetchGen && _info == null) {
-            setState(() => _quick = q);
-          }
-        }),
-      );
+      _b.loadQuickInfo(url, (q) {
+        if (!mounted || gen != _fetchGen || !_loadingVideo) return;
+        if ((_quick?.durationSeconds ?? 0) > 0) return;
+        setState(() {
+          _quick = q;
+          _trimEnd = q.durationSeconds;
+        });
+      });
     }
     try {
-      final info = await _b.fetchInfo(url);
-      if (!mounted) return;
-      _infoCache[url] = (info, DateTime.now());
-      if (gen != _fetchGen) return; // 그 사이 다른 주소를 넣었다
-      _infoCache[url] = (info, DateTime.now());
+      if (!_ready) {
+        await _engineReady;
+        if (!mounted || !_ready || gen != _fetchGen) return;
+      }
+      final info = await (_pendingInfo[key] ??= _loadInfo(key, url));
+      if (!mounted || gen != _fetchGen) return;
       setState(() {
+        // 먼저 지정한 구간을 유지하되 최종 길이가 다르면 범위 안으로 보정한다.
+        final total = info.durationSeconds;
+        final provisional = _quick?.durationSeconds ?? 0;
+        if (_trimOn && provisional > 1 && total > 1) {
+          _trimStart = _trimStart.clamp(0, total - 1);
+          _trimEnd = _trimEnd == provisional
+              ? total
+              : _trimEnd.clamp(_trimStart + 1, total);
+        } else {
+          _trimStart = 0;
+          _trimEnd = total;
+          if (total <= 1) _trimOn = false;
+        }
         _quick = null;
         _info = info;
-        _trimStart = 0;
-        _trimEnd = info.durationSeconds;
         _gain = const AudioGain.none();
       });
       _prefetchAudio(info);
@@ -450,7 +505,7 @@ class _HomePageState extends State<HomePage> {
           title: e.title,
           uploader: e.uploader,
           url: e.url,
-          durationSeconds: 0,
+          durationSeconds: e.durationSeconds ?? 0,
           thumbnail: e.thumbnail,
         ),
       ),
@@ -672,9 +727,11 @@ class _HomePageState extends State<HomePage> {
                         children: [
                           _buildHeader(wide),
                           const SizedBox(height: 20),
-                          if (!_ready)
-                            _buildSetup()
-                          else ...[
+                          if (!_ready) ...[
+                            if (_quick != null)
+                              _buildInfoCard(_quick!, wide, loading: true),
+                            _buildSetup(),
+                          ] else ...[
                             _buildMain(wide),
                             if (!pinFooter) ...[
                               const SizedBox(height: 18),
@@ -777,7 +834,7 @@ class _HomePageState extends State<HomePage> {
 
   Widget _buildMain(bool wide) {
     final info = _info;
-    // 조회 중에도 화면 구성을 미리 보여 준다(흐리게, 누를 수 없게). 아직 모르는 값은 ?? 로 표시한다.
+    // 조회 중에도 저장 형식·화질은 먼저 고를 수 있다.
     final loading = _loadingVideo;
     final shown =
         info ??
@@ -1035,6 +1092,8 @@ class _HomePageState extends State<HomePage> {
           else
             Image.network(
               info.thumbnail!,
+              key: ValueKey(info.url),
+              gaplessPlayback: true,
               fit: BoxFit.cover,
               loadingBuilder: (context, child, progress) =>
                   progress == null ? child : stripes,
@@ -1127,7 +1186,7 @@ class _HomePageState extends State<HomePage> {
     final trimmed = _trimOn && canTrim;
     final fraction = _selectedFraction(info);
     String size(int? bytes) => loading
-        ? '약 ??'
+        ? '계산 중'
         : bytes == null
         ? '—'
         : '약 ${formatBytes(bytes)}';
@@ -1158,65 +1217,59 @@ class _HomePageState extends State<HomePage> {
               ],
             ),
             const SizedBox(height: 10),
-            dim(
-              SegmentedButton<MediaKind>(
-                showSelectedIcon: false,
-                style: SegmentedButton.styleFrom(
-                  backgroundColor: colors.surfaceContainerHighest,
-                  selectedBackgroundColor: colors.secondaryContainer,
-                  selectedForegroundColor: colors.primary,
-                  side: BorderSide(color: colors.outlineVariant),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
+            SegmentedButton<MediaKind>(
+              showSelectedIcon: false,
+              style: SegmentedButton.styleFrom(
+                backgroundColor: colors.surfaceContainerHighest,
+                selectedBackgroundColor: colors.secondaryContainer,
+                selectedForegroundColor: colors.primary,
+                side: BorderSide(color: colors.outlineVariant),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                segments: const [
-                  ButtonSegment(
-                    value: MediaKind.audio,
-                    icon: Icon(Icons.headphones, size: 17),
-                    label: Text('음원'),
-                  ),
-                  ButtonSegment(
-                    value: MediaKind.video,
-                    icon: EditMediaIcon.video(size: 17),
-                    label: Text('영상'),
-                  ),
-                ],
-                selected: {_kind},
-                onSelectionChanged: busy
-                    ? null
-                    : (s) => setState(() => _kind = s.first),
               ),
+              segments: const [
+                ButtonSegment(
+                  value: MediaKind.audio,
+                  icon: Icon(Icons.headphones, size: 17),
+                  label: Text('음원'),
+                ),
+                ButtonSegment(
+                  value: MediaKind.video,
+                  icon: EditMediaIcon.video(size: 17),
+                  label: Text('영상'),
+                ),
+              ],
+              selected: {_kind},
+              onSelectionChanged: busy
+                  ? null
+                  : (s) => setState(() => _kind = s.first),
             ),
             const SizedBox(height: 12),
             if (_kind == MediaKind.audio)
-              dim(
-                SlidingChoice<String>(
-                  values: AppSettings.audioFormats,
-                  value: _audioFormat,
-                  labelBuilder: (format) => format.toUpperCase(),
-                  detailBuilder: (format) => size(
-                    estimateAudioBytes(info, format, fraction: fraction),
-                  ),
-                  onChanged: busy
-                      ? null
-                      : (format) => setState(() => _audioFormat = format),
+              SlidingChoice<String>(
+                values: AppSettings.audioFormats,
+                value: _audioFormat,
+                labelBuilder: (format) => format.toUpperCase(),
+                detailBuilder: (format) => size(
+                  estimateAudioBytes(info, format, fraction: fraction),
                 ),
+                onChanged: busy
+                    ? null
+                    : (format) => setState(() => _audioFormat = format),
               )
             else
-              dim(
-                SlidingChoice<int?>(
-                  values: AppSettings.videoHeights,
-                  value: _maxHeight,
-                  labelBuilder: (height) =>
-                      height == null ? '최고' : '${height}p',
-                  detailBuilder: (height) => size(
-                    estimateVideoBytes(info, height, fraction: fraction),
-                  ),
-                  onChanged: busy
-                      ? null
-                      : (height) => setState(() => _maxHeight = height),
+              SlidingChoice<int?>(
+                values: AppSettings.videoHeights,
+                value: _maxHeight,
+                labelBuilder: (height) =>
+                    height == null ? '최고' : '${height}p',
+                detailBuilder: (height) => size(
+                  estimateVideoBytes(info, height, fraction: fraction),
                 ),
+                onChanged: busy
+                    ? null
+                    : (height) => setState(() => _maxHeight = height),
               ),
             const SizedBox(height: 10),
             ExpansionTile(
@@ -1227,7 +1280,7 @@ class _HomePageState extends State<HomePage> {
               onExpansionChanged: (open) {
                 setState(() => _trimOn = open);
                 // 구간 자르기를 펼치면 미리듣기에 쓸 소리를 미리 받아 둔다(너무 긴 영상은 제외).
-                if (open && info.durationSeconds <= 1800) {
+                if (open && !loading && canTrim && info.durationSeconds <= 1800) {
                   unawaited(
                     _preview.prefetch(info.url, audioUrl: info.audioUrlFor(_audioFormat)),
                   );
@@ -1239,8 +1292,8 @@ class _HomePageState extends State<HomePage> {
               collapsedShape: sectionDivider,
               leading: Icon(Icons.content_cut, size: 17, color: colors.primary),
               title: const Text('구간 자르기'),
-              subtitle: loading
-                  ? const Text('길이를 알아오는 중… (??)')
+              subtitle: loading && !canTrim
+                  ? const Text('영상 길이를 확인하는 중…')
                   : !canTrim
                   ? const Text('길이를 알 수 없는 영상은 자를 수 없습니다.')
                   : trimmed
@@ -1250,7 +1303,7 @@ class _HomePageState extends State<HomePage> {
                   : const Text('필요한 부분만 저장하려면 펼치세요'),
               childrenPadding: const EdgeInsets.only(bottom: 12),
               children: [
-                if (loading)
+                if (loading && !canTrim)
                   IgnorePointer(
                     child: Opacity(
                       opacity: .45,
@@ -1289,21 +1342,24 @@ class _HomePageState extends State<HomePage> {
                             _trimEnd = e;
                           }),
                         ),
-                        RangePreview(
-                          // 다른 영상을 조회하면 미리듣기 플레이어도 새로 만든다.
-                          key: ValueKey(info.url),
-                          start: _trimStart,
-                          end: _trimEnd,
-                          storyboard: info.storyboard,
-                          render: (s, e) => _preview.render(
-                            info.url,
-                            s,
-                            e,
-                            _gain,
-                            audioUrl: info.audioUrlFor(_audioFormat),
+                        if (loading)
+                          const Text('상세 조회가 끝나면 미리 들을 수 있어요.')
+                        else
+                          RangePreview(
+                            // 다른 영상을 조회하면 미리듣기 플레이어도 새로 만든다.
+                            key: ValueKey(info.url),
+                            start: _trimStart,
+                            end: _trimEnd,
+                            storyboard: info.storyboard,
+                            render: (s, e) => _preview.render(
+                              info.url,
+                              s,
+                              e,
+                              _gain,
+                              audioUrl: info.audioUrlFor(_audioFormat),
+                            ),
+                            enabled: !busy,
                           ),
-                          enabled: !busy,
-                        ),
                       ],
                     ),
                   ),
@@ -1438,7 +1494,8 @@ class _HomePageState extends State<HomePage> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final info = _info;
-    final trimmed = _trimOn && info != null && info.durationSeconds > 1;
+    final duration = info?.durationSeconds ?? _quick?.durationSeconds ?? 0;
+    final trimmed = _trimOn && duration > 1;
     final bytes = info == null
         ? null
         : _kind == MediaKind.audio
@@ -1487,7 +1544,7 @@ class _HomePageState extends State<HomePage> {
             children: [
               Text(
                 loading
-                    ? '$format · 약 ??'
+                    ? '$format · 용량 확인 중'
                     : bytes == null
                     ? format
                     : '$format · 약 ${formatBytes(bytes)}',
@@ -1496,15 +1553,15 @@ class _HomePageState extends State<HomePage> {
                   fontWeight: FontWeight.w700,
                 ),
               ),
-              if (info == null)
-                Text('길이 ??', style: theme.textTheme.labelSmall)
-              else if (info.durationSeconds > 0)
+              if (duration > 0)
                 Text(
                   trimmed
                       ? '선택 구간 · ${formatSeconds(_trimEnd - _trimStart)}'
-                      : '전체 길이 · ${formatSeconds(info.durationSeconds)}',
+                      : '전체 길이 · ${formatSeconds(duration)}',
                   style: theme.textTheme.labelSmall,
-                ),
+                )
+              else if (loading)
+                Text('길이 확인 중', style: theme.textTheme.labelSmall),
             ],
           );
     return DecoratedBox(

@@ -1,7 +1,23 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ytdl/util/oembed.dart';
 import 'package:ytdl/util/youtube_url.dart';
 
 void main() {
+  test('공유·일반·쇼츠 주소에서 같은 영상 ID를 얻되 다른 사이트와 혼동하지 않는다', () {
+    const id = 'jNQXAC9IVRw';
+    for (final url in [
+      'https://youtu.be/$id?si=123',
+      'https://www.youtube.com/watch?list=PL123&v=$id&t=7',
+      'https://m.youtube.com/shorts/$id',
+      'https://www.youtube-nocookie.com/embed/$id',
+    ]) {
+      expect(youtubeVideoId(url), id);
+    }
+    expect(youtubeVideoId('https://notyoutube.com/watch?v=$id'), isNull);
+    expect(youtubeVideoId('https://youtu.be/${id}x'), isNull);
+    expect(youtubeVideoId('https://youtube.com/playlist?list=$id'), isNull);
+  });
+
   group('findYoutubeUrl', () {
     test('일반 주소 / 짧은 주소 / 모바일 / 뮤직', () {
       expect(
