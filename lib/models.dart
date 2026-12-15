@@ -175,7 +175,7 @@ class SearchResults {
 
   final String query;
 
-  /// 지금까지 요청한 개수("더 보기" 는 여기에 [pageSize] 를 더해 다시 찾는다).
+  /// 지금까지 요청한 개수("더 보기"는 여기에 [pageSize]를 더한다).
   final int limit;
   final List<PlaylistEntry> entries;
   final bool hasMore;
@@ -190,7 +190,7 @@ class SearchResults {
         ...entries,
         for (final e in more.entries)
           if (seen.add(e.id)) e,
-      ],
+      ].take(more.limit).toList(),
       hasMore: more.hasMore,
     );
   }

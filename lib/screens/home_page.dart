@@ -97,7 +97,7 @@ class _HomePageState extends State<HomePage> {
 
   // 검색
   SearchResults? _search;
-  bool _searchingMore = false;
+  SearchResults? _loadingMoreFor;
   final _scroll = ScrollController();
 
   /// 영상을 열기 전 검색 결과의 스크롤 위치(돌아올 때 그대로 되돌린다).
@@ -469,8 +469,8 @@ class _HomePageState extends State<HomePage> {
   /// 검색 결과를 더 불러와 뒤에 붙인다.
   Future<void> _searchMore() async {
     final s = _search;
-    if (s == null || _searchingMore) return;
-    setState(() => _searchingMore = true);
+    if (s == null || identical(_loadingMoreFor, s)) return;
+    setState(() => _loadingMoreFor = s);
     try {
       final more = await _b.search(
         s.query,
@@ -487,7 +487,9 @@ class _HomePageState extends State<HomePage> {
         );
       }
     } finally {
-      if (mounted) setState(() => _searchingMore = false);
+      if (mounted && identical(_loadingMoreFor, s)) {
+        setState(() => _loadingMoreFor = null);
+      }
     }
   }
 
@@ -875,7 +877,7 @@ class _HomePageState extends State<HomePage> {
             settings: widget.settings,
             queue: widget.queue,
             wide: wide,
-            loadingMore: _searchingMore,
+            loadingMore: identical(_loadingMoreFor, _search),
             onOpen: _openResult,
             onAdd: _enqueueResult,
             onMore: _searchMore,

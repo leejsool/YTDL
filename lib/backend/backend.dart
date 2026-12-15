@@ -2,17 +2,24 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' show max;
 
 import '../models.dart';
 import '../util/names.dart';
 import '../util/oembed.dart';
 import '../util/watch_info.dart';
+import '../util/youtube_search.dart';
 import 'gain_args.dart';
 import 'ytdlp_args.dart';
 import 'android_backend.dart';
 import 'desktop_backend.dart';
 
 typedef SetupCallback = void Function(String message, double? progress);
+typedef _CachedSearch = ({
+  SearchResults results,
+  SearchCursor? next,
+  DateTime created,
+});
 
 /// 큰 JSON(재생목록은 수백 KB)을 화면 스레드를 막지 않게 따로 읽는다.
 Future<Map<String, dynamic>> decodeJsonOffThread(String raw) =>
@@ -79,24 +86,87 @@ abstract class Backend {
   Future<PlaylistInfo> fetchPlaylist(String url, {int limit = 200}) =>
       throw UnimplementedError();
 
-  /// 유튜브에서 검색한다. yt-dlp 는 검색(`ytsearch20:검색어`)도 재생목록처럼 돌려준다.
-  /// 생방송은 받을 수 없으니 뺀다.
+  final _searchCache = <String, _CachedSearch>{};
+  final _pendingSearch = <(String, int), Future<SearchResults>>{};
+
+  Future<SearchPage?> searchPage(String query, SearchCursor? cursor) =>
+      fetchSearchPage(query, cursor);
+
+  /// 같은 검색을 연달아 제출해도 요청은 하나만 보낸다. 검색 내용은 디스크에 남기지 않는다.
   Future<SearchResults> search(
     String query, {
     int limit = SearchResults.pageSize,
-  }) async {
-    final p = await fetchPlaylist('ytsearch$limit:$query', limit: limit);
+  }) {
+    final key = (query, limit);
+    return _pendingSearch[key] ??= _search(query, limit).whenComplete(() {
+      _pendingSearch.remove(key);
+    });
+  }
+
+  Future<SearchResults> _search(String query, int limit) async {
+    final now = DateTime.now();
+    _searchCache.removeWhere(
+      (_, value) => now.difference(value.created) >= const Duration(minutes: 5),
+    );
+    final cached = _searchCache[query];
+    final previous = cached?.results;
+    // 유튜브가 한 번에 여러 페이지를 보내거나 생방송을 제외해 개수가 적을 수 있다.
+    final loaded = max(previous?.limit ?? 0, previous?.entries.length ?? 0);
+    if (previous != null && (loaded >= limit || !previous.hasMore)) {
+      return _visibleResults(previous, limit);
+    }
+
+    SearchPage? page;
+    if (limit == SearchResults.pageSize) {
+      page = await searchPage(query, null);
+    } else if (cached != null &&
+        cached.next != null &&
+        loaded + SearchResults.pageSize >= limit) {
+      page = await searchPage(query, cached.next);
+    }
+
+    final List<PlaylistEntry> entries;
+    final bool hasMore;
+    if (page != null) {
+      entries = page.entries;
+      hasMore = page.next != null;
+    } else {
+      // 공개 페이지가 느리거나 형식이 바뀌었으면 기존 검색으로 복구한다.
+      final p = await fetchPlaylist('ytsearch$limit:$query', limit: limit);
+      entries = p.entries;
+      hasMore = entries.length + p.skipped >= limit;
+    }
     final seen = <String>{};
-    return SearchResults(
+    final result = SearchResults(
       query: query,
       limit: limit,
       entries: [
-        for (final e in p.entries)
+        for (final e in [...?previous?.entries, ...entries])
           if (!e.isLive && seen.add(e.id)) e,
       ],
+      hasMore: hasMore,
+    );
+    if (result.entries.isNotEmpty &&
+        (_searchCache[query]?.results.limit ?? 0) < limit) {
+      _searchCache[query] = (
+        results: result,
+        next: page?.next,
+        created: cached?.created ?? now,
+      );
+      if (_searchCache.length > 12) _searchCache.remove(_searchCache.keys.first);
+    }
+    return _visibleResults(result, limit);
+  }
+
+  // 유튜브가 한 번에 20개를 넘겨 보내도 남은 항목은 다음 화면에 이어서 보여 준다.
+  SearchResults _visibleResults(SearchResults result, int limit) {
+    return SearchResults(
+      query: result.query,
+      limit: limit,
+      entries: result.entries.take(limit).toList(),
       hasMore:
-          p.entries.length + p.skipped >= limit &&
-          limit < SearchResults.maxResults,
+          limit < SearchResults.maxResults &&
+          (result.entries.length > limit || result.hasMore),
     );
   }
 

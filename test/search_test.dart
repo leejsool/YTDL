@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ytdl/backend/backend.dart';
 import 'package:ytdl/main.dart';
 import 'package:ytdl/models.dart';
+import 'package:ytdl/util/youtube_search.dart';
 import 'package:ytdl/util/youtube_url.dart';
 import 'package:ytdl/widgets/search_results_panel.dart';
 import 'package:ytdl/widgets/trim_selector.dart';
@@ -17,6 +18,11 @@ class _Backend extends Backend {
   final downloaded = <String>[];
   final optionsSeen = <DownloadOptions>[];
   bool empty = false;
+  Future<SearchPage?> Function(String, SearchCursor?)? loadPage;
+
+  @override
+  Future<SearchPage?> searchPage(String query, SearchCursor? cursor) async =>
+      loadPage?.call(query, cursor);
 
   /// 있으면 영상 조회가 이것이 끝날 때까지 기다린다.
   Completer<void>? hold;
@@ -124,6 +130,124 @@ class _StartupBackend extends _Backend {
 }
 
 void main() {
+  const cursor = (version: 'v', token: 'next');
+  PlaylistEntry entry(String id) => PlaylistEntry(
+    id: id,
+    title: '제목 $id',
+    url: 'https://x/$id',
+    durationSeconds: 120,
+  );
+
+  test('진행 중인 검색을 공유하고 다음 페이지와 재검색에서 순서와 개수를 유지한다', () async {
+    final backend = _Backend();
+    final page = Completer<SearchPage?>();
+    final calls = <SearchCursor?>[];
+    backend.loadPage = (query, next) async {
+      calls.add(next);
+      if (next == null) return page.future;
+      return (entries: [entry('20'), entry('21')], next: null);
+    };
+    final first = backend.search('노래');
+    final duplicate = backend.search('노래');
+    expect(calls, [null]);
+    page.complete((entries: List.generate(21, (i) => entry('$i')), next: cursor));
+    expect((await first).entries.length, 20);
+    expect(await duplicate, same(await first));
+    final more = await backend.search('노래', limit: 40);
+    expect(more.entries.map((e) => e.id), List.generate(22, (i) => '$i'));
+    expect(more.hasMore, isFalse);
+    expect((await backend.search('노래')).entries, (await first).entries);
+    expect((await backend.search('노래', limit: 40)).entries, more.entries);
+    expect(calls, [null, cursor]);
+    expect(backend.listed, isEmpty);
+  });
+
+  test('다음 페이지 실패 시 기존 엔진으로 이어 붙이고 빈 검색은 캐시하지 않는다', () async {
+    final backend = _Backend();
+    backend.loadPage = (query, next) async => next == null
+        ? (entries: [entry('id2'), entry('id0')], next: cursor)
+        : null;
+    await backend.search('노래');
+    final more = await backend.search('노래', limit: 40);
+    expect(backend.listed, ['ytsearch40:노래']);
+    expect(more.entries.take(3).map((e) => e.id), ['id2', 'id0', 'id3']);
+    expect(more.entries.length, 39);
+    backend.loadPage = null;
+    backend.empty = true;
+    expect((await backend.search('빈 검색')).entries, isEmpty);
+    backend.empty = false;
+    expect((await backend.search('빈 검색')).entries, isNotEmpty);
+  });
+
+  test('마지막 페이지에 남은 결과는 재조회 없이 보여 주고 캐시 크기를 제한한다', () async {
+    final backend = _Backend();
+    var requests = 0;
+    backend.loadPage = (query, next) async {
+      requests++;
+      return (entries: List.generate(21, (i) => entry('$i')), next: null);
+    };
+    expect((await backend.search('처음')).hasMore, isTrue);
+    final more = await backend.search('처음', limit: 40);
+    expect(more.entries.length, 21);
+    expect(more.hasMore, isFalse);
+    expect(backend.listed, isEmpty);
+    expect(requests, 1);
+    for (var i = 0; i < 12; i++) {
+      await backend.search('다른 검색 $i');
+    }
+    await backend.search('처음');
+    expect(requests, 14);
+  });
+
+  test('한 번에 여러 페이지가 오면 다 보여 준 뒤에 다음 요청을 보낸다', () async {
+    final backend = _Backend();
+    final calls = <SearchCursor?>[];
+    backend.loadPage = (query, next) async {
+      calls.add(next);
+      return next == null
+          ? (entries: List.generate(78, (i) => entry('$i')), next: cursor)
+          : (entries: [entry('78'), entry('79')], next: null);
+    };
+    for (final limit in [20, 40, 60]) {
+      final r = await backend.search('많은 결과', limit: limit);
+      expect(r.entries.length, limit);
+      expect(r.hasMore, isTrue);
+      expect(calls, [null]);
+    }
+    final last = await backend.search('많은 결과', limit: 80);
+    expect(last.entries.last.id, '79');
+    expect(last.hasMore, isFalse);
+    expect(calls, [null, cursor]);
+    expect(backend.listed, isEmpty);
+  });
+
+  testWidgets('같은 검색은 한 번만 보내고 늦게 온 이전 검색으로 화면을 덮지 않는다', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final backend = _Backend();
+    final slow = Completer<SearchPage?>();
+    final calls = <String>[];
+    backend.loadPage = (query, next) async {
+      calls.add(query);
+      if (query == '첫 검색') return slow.future;
+      return (entries: [entry(query)], next: null);
+    };
+    await tester.pumpWidget(YtdlApp(backend: backend));
+    await tester.pumpAndSettle();
+    for (final query in ['첫   검색', ' 첫 검색 ', '둘째']) {
+      await tester.enterText(find.byType(TextField), query);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('제목 둘째'), findsOneWidget);
+    slow.complete((entries: [entry('첫 검색')], next: null));
+    await tester.pumpAndSettle();
+    expect(find.text('제목 둘째'), findsOneWidget);
+    expect(find.text('제목 첫 검색'), findsNothing);
+    expect(calls, ['첫 검색', '둘째']);
+    expect(backend.listed, isEmpty);
+  });
+
   testWidgets('클립보드 영상은 엔진 준비 전 표시하고 조회 중 고른 구간을 유지한다', (tester) async {
     const url = 'https://youtu.be/jNQXAC9IVRw';
     MediaInfo video(String title, int seconds) => MediaInfo(
