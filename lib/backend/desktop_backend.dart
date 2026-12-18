@@ -24,6 +24,17 @@ class _YtdlpRun {
 ///  - ffmpeg.exe : 변환·병합·구간 자르기
 ///  - deno.exe   : 유튜브 서명 해독용 JS 런타임(yt-dlp 가 요구)
 class DesktopBackend extends Backend {
+  /// [appDir] 는 엔진(bin)과 캐시(cache)를 둘 폴더. 기본은 `%LOCALAPPDATA%\YTDL`(테스트에서만 바꾼다).
+  DesktopBackend({String? appDir}) : _appDir = appDir ?? _defaultAppDir;
+
+  static String get _defaultAppDir {
+    final home = Platform.environment['USERPROFILE'] ?? 'C:\\';
+    final base = Platform.environment['LOCALAPPDATA'] ?? '$home\\AppData\\Local';
+    return '$base\\YTDL';
+  }
+
+  final String _appDir;
+
   // 폴더형(yt-dlp_win.zip)을 쓴다. 단일 exe 는 실행할 때마다 압축을 풀어 매번 1초 넘게 더 걸린다.
   static const _ytdlpZipUrl =
       'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_win.zip';
@@ -34,7 +45,8 @@ class DesktopBackend extends Backend {
   static const _denoUrl =
       'https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip';
 
-  late final String _binDir;
+  // prepare() 에서 정하면 준비가 중간에 실패한 뒤 "다시 시도" 때 또 정할 수 없어서(late final) 늘 같은 값을 계산한다.
+  String get _binDir => '$_appDir\\bin';
   // prepare() 가 저장해 둔 값으로 바꾸기 전에도(예: 옵션 탭이 먼저 그려질 때) 읽을 수 있게 기본값을 둔다.
   String _saveDir = [
     Platform.environment['USERPROFILE'] ?? 'C:',
@@ -55,12 +67,7 @@ class DesktopBackend extends Backend {
 
   static const _env = {'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'};
 
-  String get _cacheRoot {
-    final home = Platform.environment['USERPROFILE'] ?? 'C:\\';
-    final base =
-        Platform.environment['LOCALAPPDATA'] ?? '$home\\AppData\\Local';
-    return '$base\\YTDL\\cache';
-  }
+  String get _cacheRoot => '$_appDir\\cache';
 
   /// 조회하자마자 받아 두는 소리는 `%LOCALAPPDATA%\YTDL\cache\audio` 에 둔다(며칠 지나면 지운다).
   @override
@@ -113,9 +120,6 @@ class DesktopBackend extends Backend {
     _prefs = await SharedPreferences.getInstance();
     final home = Platform.environment['USERPROFILE'] ?? 'C:\\';
     _saveDir = _prefs!.getString('saveDir') ?? '$home\\Downloads\\YTDL';
-    final base =
-        Platform.environment['LOCALAPPDATA'] ?? '$home\\AppData\\Local';
-    _binDir = '$base\\YTDL\\bin';
     Directory(_binDir).createSync(recursive: true);
     cleanAudioCache();
     _cleanWork();
@@ -193,12 +197,16 @@ class DesktopBackend extends Backend {
       final part = File('$dest.part');
       final sink = part.openWrite();
       var got = 0;
-      await for (final chunk in res) {
-        sink.add(chunk);
-        got += chunk.length;
-        onStatus(label, total > 0 ? got / total : null);
+      try {
+        await for (final chunk in res) {
+          sink.add(chunk);
+          got += chunk.length;
+          onStatus(label, total > 0 ? got / total : null);
+        }
+      } finally {
+        // 받다가 끊겨도 파일을 닫아 둔다(열어 둔 채면 "다시 시도" 때 같은 파일을 못 쓸 수 있다).
+        await sink.close();
       }
-      await sink.close();
       if (File(dest).existsSync()) File(dest).deleteSync();
       await part.rename(dest);
     } finally {

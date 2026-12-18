@@ -1,0 +1,206 @@
+import 'dart:async';
+import 'dart:io';
+
+/// 앱 안에서 영상을 볼 때 플레이어(mpv)가 유튜브 스트림을 직접 읽지 않고 거쳐 가는 작은 중계 서버(127.0.0.1).
+///
+/// mpv 는 스트림을 연결 하나로 길게 읽는데, 유튜브는 그런 연결을 실시간 속도로 묶거나 중간에 끊는다.
+/// 끊긴 자리에서 다시 이어 받을 때 장면 몇 개가 깨져서(블록 노이즈) 화면이 잠깐 지저분해지는 것을 확인했다.
+/// 이 서버는 mpv 가 달라는 범위를 유튜브에 [chunkSize] 씩 나눠 요청하고(다운로드와 같은 방법, 속도 제한 없음),
+/// 중간에 끊기면 받은 데까지 이어서 다시 요청한다. 그래서 mpv 쪽에서는 끊김 없이 한 줄로 이어진 파일로 보인다.
+class StreamProxy {
+  StreamProxy._(this._server) {
+    _server.listen(_handle);
+  }
+
+  static Future<StreamProxy>? _instance;
+
+  /// 앱 전체에서 하나만 띄운다(처음 쓸 때 시작한다).
+  static Future<StreamProxy> get instance =>
+      _instance ??= HttpServer.bind(InternetAddress.loopbackIPv4, 0).then(StreamProxy._);
+
+  final HttpServer _server;
+  final Map<String, Uri> _targets = {};
+  int _next = 0;
+  final _refused = StreamController<String>.broadcast();
+
+  /// 유튜브가 거절한(403 등, 대개 주소 만료나 막힘) 주소. [register] 가 돌려준 주소 그대로 알린다.
+  /// mpv 는 이걸 그냥 "끝까지 못 읽음"으로만 보고 멈추므로, 플레이어가 이걸 보고 새 주소를 받아 이어 본다.
+  Stream<String> get refused => _refused.stream;
+
+  /// 테스트에서 mpv 의 요청과 유튜브의 응답을 보려고 쓴다.
+  static void Function(String line)? debugLog;
+
+  /// 한 번에 유튜브에 요청하는 크기. 작을수록 건너뛰기(seek) 때 버리는 양이 적다.
+  static const chunkSize = 4 * 1024 * 1024;
+
+  /// mpv 쪽으로 이만큼 보낼 때마다 다 받아 갈 때까지 기다린다(요청 하나가 메모리에 쌓아 두는 양의 한도).
+  static const _flushEvery = 1024 * 1024;
+
+  static const _userAgent =
+      'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36';
+
+  /// [url] 을 이 서버를 거쳐 읽는 주소로 바꾼다.
+  String register(String url) {
+    final id = '${_next++}';
+    _targets[id] = Uri.parse(url);
+    // 오래된 주소(다른 영상·다른 화질)는 잊는다. 지금 쓰는 영상 + 소리만 있으면 된다.
+    while (_targets.length > 16) {
+      _targets.remove(_targets.keys.first);
+    }
+    return 'http://127.0.0.1:${_server.port}/$id';
+  }
+
+  Future<void> _handle(HttpRequest req) async {
+    final res = req.response;
+    final id = req.uri.pathSegments.isEmpty ? '' : req.uri.pathSegments.first;
+    final target = _targets[id];
+    final self = 'http://127.0.0.1:${_server.port}/$id';
+    debugLog?.call('mpv ${req.method} /$id ${req.headers.value(HttpHeaders.rangeHeader) ?? '(범위 없음)'}');
+    if (target == null || (req.method != 'GET' && req.method != 'HEAD')) {
+      res.statusCode = target == null ? HttpStatus.notFound : HttpStatus.methodNotAllowed;
+      await res.close();
+      return;
+    }
+    // mpv 가 연결을 끊으면(건너뛰기·닫기) 받던 것도 바로 멈추도록 요청마다 따로 만든다.
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    final took = Stopwatch()..start();
+    var sent = 0;
+    var gone = false;
+    unawaited(res.done.then((_) {}, onError: (_) {}).whenComplete(() {
+      gone = true;
+      client.close(force: true);
+    }));
+    try {
+      final range = RegExp(r'bytes=(\d*)-(\d*)').firstMatch(req.headers.value(HttpHeaders.rangeHeader) ?? '');
+      final ranged = range != null && range.group(1)!.isNotEmpty;
+      final start = ranged ? int.parse(range.group(1)!) : 0;
+      final askedEnd = ranged && range.group(2)!.isNotEmpty ? int.parse(range.group(2)!) : null;
+
+      // 첫 조각을 먼저 받아 본 뒤에 답한다. 주소가 만료됐으면(403) 그 코드를 그대로 mpv 에 알려야
+      // 재생 실패로 바로 처리된다(머리말을 먼저 보내면 바꿀 수 없다).
+      var firstEnd = _chunkEnd(start);
+      if (askedEnd != null && askedEnd < firstEnd) firstEnd = askedEnd;
+      HttpClientResponse? first = await _get(client, target, start, firstEnd);
+      if (first.statusCode != HttpStatus.partialContent) {
+        if (first.statusCode >= 400 && first.statusCode < 500) _refused.add(self);
+        await _reject(res, first);
+        return;
+      }
+      // 전체 크기: 주소의 clen, 없으면 첫 응답의 Content-Range.
+      final total =
+          int.tryParse(target.queryParameters['clen'] ?? '') ??
+          int.tryParse(first.headers.value(HttpHeaders.contentRangeHeader)?.split('/').last ?? '');
+      if (total == null || start >= total) {
+        await first.drain<void>();
+        res.statusCode = total == null ? HttpStatus.badGateway : HttpStatus.requestedRangeNotSatisfiable;
+        if (total != null) res.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$total');
+        await res.close();
+        return;
+      }
+      final end = (askedEnd ?? total - 1).clamp(start, total - 1);
+
+      res.statusCode = ranged ? HttpStatus.partialContent : HttpStatus.ok;
+      res.headers
+        ..contentType = ContentType.parse(target.queryParameters['mime'] ?? 'application/octet-stream')
+        ..contentLength = end - start + 1
+        ..set(HttpHeaders.acceptRangesHeader, 'bytes');
+      if (ranged) res.headers.set(HttpHeaders.contentRangeHeader, 'bytes $start-$end/$total');
+      if (req.method == 'HEAD') {
+        await first.drain<void>();
+        await res.close();
+        return;
+      }
+
+      var pos = start;
+      var failures = 0;
+      var unflushed = 0;
+      while (pos <= end && !gone) {
+        final chunkEnd = _chunkEnd(pos).clamp(pos, end);
+        final HttpClientResponse up;
+        if (first != null) {
+          up = first;
+          first = null;
+        } else {
+          up = await _get(client, target, pos, chunkEnd);
+        }
+        if (up.statusCode != HttpStatus.partialContent && up.statusCode != HttpStatus.ok) {
+          await up.drain<void>();
+          if (up.statusCode >= 400 && up.statusCode < 500) _refused.add(self);
+          // 이미 보내기 시작했으므로 오류 코드를 줄 수 없다. 연결을 끊어 mpv 가 다시 요청하게 한다.
+          throw HttpException('HTTP ${up.statusCode}');
+        }
+        final before = pos;
+        // 200 이면 범위를 무시하고 처음부터 보낸 것이라 앞부분을 버리며 맞춘다.
+        var skip = up.statusCode == HttpStatus.ok ? pos : 0;
+        try {
+          await for (final data in up.timeout(const Duration(seconds: 20))) {
+            List<int> part = data;
+            if (skip > 0) {
+              if (skip >= part.length) {
+                skip -= part.length;
+                continue;
+              }
+              part = part.sublist(skip);
+              skip = 0;
+            }
+            final room = chunkEnd - pos + 1;
+            if (part.length > room) part = part.sublist(0, room);
+            res.add(part);
+            pos += part.length;
+            sent += part.length;
+            unflushed += part.length;
+            // mpv 가 다 받아 갈 때까지 기다린다(mpv 버퍼가 차면 여기서 멈춘다). 유튜브에서 오는 조각은
+            // 5KB 남짓이라 조각마다 기다리면 초당 3MB 안팎으로 느려져(건너뛰기가 1초 넘게 걸림) 모아서 기다린다.
+            if (unflushed >= _flushEvery) {
+              unflushed = 0;
+              await res.flush();
+            }
+            if (pos > chunkEnd || gone) break;
+          }
+        } on TimeoutException {
+          // 유튜브가 응답을 멈췄다. 아래에서 이어 요청한다.
+        } on IOException {
+          if (gone) rethrow;
+        }
+        if (pos > before) {
+          failures = 0;
+        } else if (++failures >= 4) {
+          throw const HttpException('유튜브가 응답하지 않습니다');
+        }
+        // 조각이 덜 왔으면(유튜브가 끊음) 받은 데까지에서 이어 요청한다.
+      }
+      await res.close();
+    } catch (_) {
+      // mpv 가 먼저 끊었거나 유튜브가 계속 실패하면 연결을 끊는다(mpv 는 필요하면 다시 요청한다).
+      try {
+        await res.close();
+      } catch (_) {}
+    } finally {
+      client.close(force: true);
+      debugLog?.call('mpv /$id 끝: ${sent ~/ 1024}KB 보냄, ${took.elapsedMilliseconds}ms${gone ? ' (mpv 가 끊음)' : ''}');
+    }
+  }
+
+  /// [pos] 가 들어 있는 조각의 끝(조각 경계에 맞춰 요청해야 건너뛰기 뒤에도 같은 경계로 이어진다).
+  static int _chunkEnd(int pos) => pos - pos % chunkSize + chunkSize - 1;
+
+  Future<HttpClientResponse> _get(HttpClient client, Uri url, int from, int to) async {
+    final sw = Stopwatch()..start();
+    final req = await client.getUrl(url);
+    req.headers
+      ..set(HttpHeaders.rangeHeader, 'bytes=$from-$to')
+      ..set(HttpHeaders.userAgentHeader, _userAgent);
+    final res = await req.close().timeout(const Duration(seconds: 20));
+    debugLog?.call(
+      '유튜브 itag=${url.queryParameters['itag']} bytes=$from-$to -> ${res.statusCode} '
+      '${sw.elapsedMilliseconds}ms ${res.statusCode == HttpStatus.partialContent ? '' : res.headers.value(HttpHeaders.contentRangeHeader) ?? ''}',
+    );
+    return res;
+  }
+
+  Future<void> _reject(HttpResponse res, HttpClientResponse up) async {
+    await up.drain<void>();
+    res.statusCode = up.statusCode;
+    await res.close();
+  }
+}

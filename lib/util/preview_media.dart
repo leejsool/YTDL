@@ -192,3 +192,70 @@ String? pickAudioUrlByCodec(List<dynamic>? formats, String codec) {
   }
   return best?['url'].toString();
 }
+
+/// 앱 안에서 바로 볼 때 쓰는 영상 전용 스트림 하나(소리는 따로 붙인다).
+class VideoStream {
+  const VideoStream({
+    required this.url,
+    required this.height,
+    required this.vcodec,
+    this.fps,
+  });
+
+  final String url;
+  final int height;
+  final String vcodec;
+  final double? fps;
+
+  /// 어느 기기에서나 하드웨어로 푸는 H.264 를 먼저, 다음 VP9, AV1 은 마지막(오래된 폰은 버벅인다).
+  int get codecRank {
+    if (vcodec.startsWith('avc1')) return 0;
+    if (vcodec.startsWith('vp9') || vcodec.startsWith('vp09')) return 1;
+    return 2;
+  }
+
+  /// yt-dlp 의 `formats` 에서 소리 없는 영상 스트림(일반 https, 주소가 있는 것)만 뽑는다.
+  static List<VideoStream> fromFormats(List<dynamic>? formats) => [
+    for (final f in formats ?? const [])
+      if (f is Map<String, dynamic> &&
+          f['protocol'] == 'https' &&
+          (f['url'] ?? '').toString().isNotEmpty &&
+          (f['height'] as num? ?? 0) > 0 &&
+          f['vcodec'] != null &&
+          f['vcodec'] != 'none' &&
+          (f['acodec'] == null || f['acodec'] == 'none'))
+        VideoStream(
+          url: f['url'].toString(),
+          height: (f['height'] as num).round(),
+          vcodec: f['vcodec'].toString(),
+          fps: (f['fps'] as num?)?.toDouble(),
+        ),
+  ];
+}
+
+/// 바로 보기에 쓸 영상 스트림: [maxHeight] 이하에서 가장 높은 화질, 같은 화질이면 잘 풀리는 코덱.
+/// [maxHeight] 이하가 하나도 없으면 가장 낮은 화질을 고른다. 스트림이 없으면 null.
+VideoStream? pickPlaybackVideo(List<VideoStream> streams, int maxHeight) {
+  if (streams.isEmpty) return null;
+  int byQuality(VideoStream a, VideoStream b) {
+    final h = b.height.compareTo(a.height);
+    if (h != 0) return h;
+    final c = a.codecRank.compareTo(b.codecRank);
+    if (c != 0) return c;
+    return (b.fps ?? 0).compareTo(a.fps ?? 0);
+  }
+
+  // AV1 만 있는 화질보다 한 단계 낮아도 H.264/VP9 를 고른다(AV1 은 대안이 없을 때만).
+  final usable = [for (final s in streams) if (s.codecRank < 2) s];
+  final pool = usable.isNotEmpty ? usable : streams;
+  final fit = [for (final s in pool) if (s.height <= maxHeight) s]..sort(byQuality);
+  if (fit.isNotEmpty) return fit.first;
+  return ([...pool]..sort((a, b) => a.height.compareTo(b.height))).first;
+}
+
+/// 화질 선택 메뉴에 보여 줄 높이 목록(높은 순, 중복 없음). AV1 만 있는 높이는 빼되 다른 게 없으면 넣는다.
+List<int> playbackHeights(List<VideoStream> streams) {
+  final usable = [for (final s in streams) if (s.codecRank < 2) s];
+  final pool = usable.isNotEmpty ? usable : streams;
+  return ({for (final s in pool) s.height}.toList()..sort((a, b) => b.compareTo(a)));
+}

@@ -59,6 +59,7 @@ class MediaInfo {
     this.previewAudioUrl,
     this.m4aAudioUrl,
     this.opusAudioUrl,
+    this.videoStreams = const [],
     this.uploadDate,
     this.rawJson,
     DateTime? fetchedAt,
@@ -81,6 +82,12 @@ class MediaInfo {
   /// 재인코딩 없이 그대로 m4a / opus 로 저장할 수 있는 소리 스트림 주소(없으면 null).
   final String? m4aAudioUrl;
   final String? opusAudioUrl;
+
+  /// 앱 안에서 바로 볼 때 쓰는 영상 전용 스트림들(소리는 [previewAudioUrl] 을 따로 붙인다). 몇 시간 뒤 만료된다.
+  final List<VideoStream> videoStreams;
+
+  /// 앱 안에서 재생할 수 있는지(영상 스트림과 소리 스트림이 둘 다 있어야 한다).
+  bool get canPlay => videoStreams.isNotEmpty && previewAudioUrl != null;
 
   /// 올린 날짜(YYYYMMDD). 저장하는 파일의 태그에 적는다.
   final String? uploadDate;
@@ -120,6 +127,7 @@ class MediaInfo {
       previewAudioUrl: pickPreviewAudioUrl(rawFormats, j['requested_formats'] as List?),
       m4aAudioUrl: pickAudioUrlByCodec(rawFormats, 'mp4a'),
       opusAudioUrl: pickAudioUrlByCodec(rawFormats, 'opus'),
+      videoStreams: VideoStream.fromFormats(rawFormats),
       uploadDate: j['upload_date'] as String?,
       id: (j['id'] ?? '').toString(),
       title: (j['title'] ?? '(제목 없음)').toString(),

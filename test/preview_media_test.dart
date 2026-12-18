@@ -33,6 +33,16 @@ Map<String, dynamic> _audio(String id, String codec, num abr, {String protocol =
       'url': 'https://a/$id',
     };
 
+Map<String, dynamic> _video(String id, String codec, int height, {double fps = 30, String protocol = 'https'}) => {
+      'format_id': id,
+      'protocol': protocol,
+      'vcodec': codec,
+      'acodec': 'none',
+      'height': height,
+      'fps': fps,
+      'url': 'https://v/$id',
+    };
+
 void main() {
   group('Storyboard', () {
     // 실제 영상(10분 35초)의 sb1: 5x5 칸, 124초짜리 5장 + 14.9초짜리 1장(3칸)
@@ -131,5 +141,60 @@ void main() {
     }, 'https://youtu.be/x');
     expect(info.storyboard, isNotNull);
     expect(info.previewAudioUrl, 'https://a/140');
+  });
+
+  group('바로 보기 영상 스트림', () {
+    // 실제 영상(Big Buck Bunny)에서 받은 포맷 구성을 줄인 것.
+    final formats = [
+      _audio('140', 'mp4a.40.2', 129),
+      _video('160', 'avc1.4D400C', 144),
+      _video('394', 'av01.0.00M.08', 144),
+      _video('134', 'avc1.4D401E', 360),
+      _video('243', 'vp9', 360),
+      _video('298', 'avc1.4D4020', 720, fps: 60),
+      _video('302', 'vp9', 720, fps: 60),
+      _video('299', 'avc1.64002A', 1080, fps: 60),
+      _video('303', 'vp9', 1080, fps: 60),
+      _video('308', 'vp9', 1440, fps: 60),
+      _video('401', 'av01.0.13M.08', 2160, fps: 60),
+      _video('h', 'avc1', 1080, protocol: 'm3u8_native'),
+      {'format_id': '18', 'protocol': 'https', 'vcodec': 'avc1', 'acodec': 'mp4a', 'height': 360, 'url': 'https://v/18'},
+      _sb('sb1', 160, 90, 5, 5, [124]),
+    ];
+    final streams = VideoStream.fromFormats(formats);
+
+    test('소리 없는 https 영상만 고른다', () {
+      expect(streams.map((s) => s.url), isNot(contains('https://v/h')));
+      expect(streams.map((s) => s.url), isNot(contains('https://v/18')));
+      expect(streams.length, 10);
+    });
+
+    test('상한 이하에서 가장 높은 화질, 같은 화질이면 H.264', () {
+      expect(pickPlaybackVideo(streams, 720)?.url, 'https://v/298');
+      expect(pickPlaybackVideo(streams, 1080)?.url, 'https://v/299');
+      expect(pickPlaybackVideo(streams, 480)?.url, 'https://v/134');
+    });
+
+    test('AV1 은 다른 코덱이 없을 때만 쓴다', () {
+      expect(pickPlaybackVideo(streams, 4320)?.url, 'https://v/308');
+      final onlyAv1 = VideoStream.fromFormats([_video('401', 'av01.0.13M.08', 2160)]);
+      expect(pickPlaybackVideo(onlyAv1, 720)?.url, 'https://v/401');
+    });
+
+    test('상한보다 낮은 게 없으면 가장 낮은 화질', () {
+      expect(pickPlaybackVideo(streams, 100)?.url, 'https://v/160');
+      expect(pickPlaybackVideo(const [], 720), isNull);
+    });
+
+    test('화질 목록은 높은 순, AV1 만 있는 높이는 뺀다', () {
+      expect(playbackHeights(streams), [1440, 1080, 720, 360, 144]);
+    });
+
+    test('MediaInfo 가 영상과 소리가 다 있어야 재생할 수 있다고 본다', () {
+      final info = MediaInfo.fromJson({'id': 'x', 'title': 't', 'duration': 635, 'formats': formats}, 'u');
+      expect(info.canPlay, isTrue);
+      final audioOnly = MediaInfo.fromJson({'id': 'x', 'title': 't', 'formats': [_audio('140', 'mp4a.40.2', 129)]}, 'u');
+      expect(audioOnly.canPlay, isFalse);
+    });
   });
 }

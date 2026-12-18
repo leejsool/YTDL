@@ -10,6 +10,7 @@ class AppSettings extends ChangeNotifier {
   static const _kHeight = 'set_maxHeight';
   static const _kLufs = 'set_lufs';
   static const _kReencode = 'set_videoReencode';
+  static const _kTheater = 'set_theaterMode';
 
   /// 자동 음량의 목표 범위(LUFS). 숫자가 클수록(0에 가까울수록) 소리가 크다.
   static const minLufs = -24;
@@ -28,7 +29,11 @@ class AppSettings extends ChangeNotifier {
   /// 영상 편집의 기본 저장 방식. false = 빠르게(복사), true = 정확하게(다시 인코딩).
   bool _videoReencode = false;
 
+  /// 앱에서 바로 볼 때 플레이어를 화면 너비만큼 크게 보는지(영화관 모드). 넓은 화면에서만 쓴다.
+  bool _theaterMode = false;
+
   bool get videoReencode => _videoReencode;
+  bool get theaterMode => _theaterMode;
   String get audioFormat => _audioFormat;
   int? get maxHeight => _maxHeight;
   int get targetLufs => _lufs;
@@ -44,6 +49,7 @@ class AppSettings extends ChangeNotifier {
       }
       _lufs = (prefs.getInt(_kLufs) ?? defaultLufs).clamp(minLufs, maxLufs);
       _videoReencode = prefs.getBool(_kReencode) ?? false;
+      _theaterMode = prefs.getBool(_kTheater) ?? false;
     } catch (_) {}
     gainTargetLufs = _lufs;
     notifyListeners();
@@ -68,6 +74,13 @@ class AppSettings extends ChangeNotifier {
     _videoReencode = v;
     notifyListeners();
     await _save((p) => p.setBool(_kReencode, v));
+  }
+
+  Future<void> setTheaterMode(bool v) async {
+    if (v == _theaterMode) return;
+    _theaterMode = v;
+    notifyListeners();
+    await _save((p) => p.setBool(_kTheater, v));
   }
 
   Future<void> setTargetLufs(int v) async {
