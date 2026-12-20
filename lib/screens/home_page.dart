@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,7 +12,7 @@ import '../util/preview_renderer.dart';
 import '../state/app_state.dart';
 import '../state/download_queue.dart';
 import '../state/settings.dart';
-import '../theme.dart';
+import '../state/video_catalog.dart';
 import '../util/size_estimate.dart';
 import '../util/time_format.dart';
 import '../util/youtube_url.dart';
@@ -24,14 +23,14 @@ import '../widgets/playlist_panel.dart';
 import '../widgets/range_preview.dart';
 import '../widgets/search_results_panel.dart';
 import '../widgets/sliding_choice.dart';
-import '../widgets/stream_player.dart';
 import '../widgets/trim_selector.dart';
 import '../widgets/pill_button.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({
     super.key,
-    required this.backend,
+    required this.catalog,
+    required this.onPlay,
     required this.recent,
     required this.editController,
     required this.videoController,
@@ -45,7 +44,8 @@ class HomePage extends StatefulWidget {
   /// 지금 보이는 탭인가(Android 뒤로 가기로 검색 결과에 돌아가는 데 쓴다).
   final bool active;
 
-  final Backend backend;
+  final VideoCatalog catalog;
+  final ValueChanged<PlaylistEntry> onPlay;
 
   /// 대기열에 담으면 여기서 순서대로 받는다.
   final DownloadQueue queue;
@@ -65,11 +65,11 @@ class HomePage extends StatefulWidget {
   final AppSettings settings;
 
   @override
-  State<HomePage> createState() => _HomePageState();
+  State<HomePage> createState() => HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
-  Backend get _b => widget.backend;
+class HomePageState extends State<HomePage> {
+  Backend get _b => widget.catalog.backend;
   late final PreviewRenderer _preview = PreviewRenderer(_b);
   final _urlCtl = TextEditingController();
 
@@ -88,27 +88,7 @@ class _HomePageState extends State<HomePage> {
   int _fetchGen = 0; // 조회 중에 새 주소를 넣으면 이전 조회 결과는 버리기 위한 번호
   // 조회가 끝나기 전에 먼저 보여 주는 간단 정보(제목·채널·썸네일), 그리고 최근 조회 결과 캐시.
   MediaInfo? _quick;
-  final Map<String, (MediaInfo, DateTime)> _infoCache = {};
-  final Map<String, Future<MediaInfo>> _pendingInfo = {};
   String? _fetchError;
-
-  /// 앱 안에서 보고 있는 영상(영상 ID). 정보 카드의 썸네일 자리에 플레이어를 띄운다.
-  String? _playerFor;
-
-  /// 영화관 모드를 켜고 끌 때 플레이어가 카드 안 ↔ 화면 너비 자리로 옮겨 가도 다시 열지 않고 이어 보게 한다.
-  GlobalKey? _playerKey;
-  String? _playerKeyFor;
-
-  GlobalKey _playerKeyOf(String video) {
-    if (_playerKeyFor != video || _playerKey == null) {
-      _playerKeyFor = video;
-      _playerKey = GlobalKey(debugLabel: 'player|$video');
-    }
-    return _playerKey!;
-  }
-
-  /// 영화관 모드의 검은 띠(스크롤해서 보이게 할 때 쓴다).
-  final _theaterKey = GlobalKey();
 
   // 재생목록
   PlaylistInfo? _playlist;
@@ -202,7 +182,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _prepareEngine() async {
     try {
-      await _b.prepare((msg, p) {
+      await widget.catalog.prepare((msg, p) {
         if (mounted) {
           setState(() {
             _setupMsg = msg;
@@ -314,24 +294,32 @@ class _HomePageState extends State<HomePage> {
     await _fetchVideo(url, gen);
   }
 
-  Future<MediaInfo> _loadInfo(String key, String url) async {
-    try {
-      final info = await _b.fetchInfo(url);
-      _infoCache[key] = (info, DateTime.now());
-      return info;
-    } finally {
-      _pendingInfo.remove(key);
+  /// 재생 탭에서 고른 영상의 저장 옵션을 연다. 진행 중인 다운로드는 건드리지 않는다.
+  bool openDownload(PlaylistEntry video) {
+    if (_downloading || _setupError != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(_downloading ? '현재 다운로드가 끝난 뒤 다시 보내 주세요.' : '다운로드 탭에서 엔진 준비를 다시 시도해 주세요.'),
+      ));
+      return false;
     }
+    _urlCtl.text = video.url;
+    _search = null;
+    _kind = MediaKind.video;
+    if (_info != null && VideoCatalog.keyOf(_info!.url) == VideoCatalog.keyOf(video.url) && _info!.isFresh) {
+      setState(() => _info = widget.catalog.cached(video.url) ?? _info);
+    } else {
+      unawaited(_fetchVideo(video.url, ++_fetchGen, quick: video.preview));
+    }
+    _jumpTo(0);
+    return true;
   }
 
   /// 영상 하나를 조회한다. 검색 결과에서 골랐으면 이미 아는 제목·썸네일을 [quick] 으로 넘긴다.
   Future<void> _fetchVideo(String url, int gen, {MediaInfo? quick}) async {
     // 공유 주소·쇼츠·일반 주소가 같은 영상이면 진행 중인 조회와 최근 30분의 결과를 공유한다.
-    final key = youtubeVideoId(url) ?? url;
-    final cached = _infoCache[key];
-    if (cached != null && DateTime.now().difference(cached.$2).inMinutes < 30) {
+    final cached = widget.catalog.cached(url);
+    if (cached != null) {
       setState(() {
-        _playerFor = null;
         _playlist = null;
         _hintListId = playlistIdOf(url);
         _fetchError = null;
@@ -341,17 +329,16 @@ class _HomePageState extends State<HomePage> {
         _savedVideo = null;
         _fetching = false;
         _quick = null;
-        _info = cached.$1;
+        _info = cached;
         _trimStart = 0;
-        _trimEnd = cached.$1.durationSeconds;
+        _trimEnd = cached.durationSeconds;
         _trimOn = false;
         _gain = const AudioGain.none();
       });
-      _prefetchAudio(cached.$1);
+      _prefetchAudio(cached);
       return;
     }
     setState(() {
-      _playerFor = null;
       _playlist = null;
       _hintListId = playlistIdOf(url);
       _fetching = true;
@@ -384,7 +371,7 @@ class _HomePageState extends State<HomePage> {
         await _engineReady;
         if (!mounted || !_ready || gen != _fetchGen) return;
       }
-      final info = await (_pendingInfo[key] ??= _loadInfo(key, url));
+      final info = await widget.catalog.fetch(url);
       if (!mounted || gen != _fetchGen) return;
       setState(() {
         // 먼저 지정한 구간을 유지하되 최종 길이가 다르면 범위 안으로 보정한다.
@@ -431,7 +418,6 @@ class _HomePageState extends State<HomePage> {
   /// 재생목록의 영상 목록을 읽어 고르는 화면을 띄운다.
   Future<void> _fetchPlaylist(String url, int gen) async {
     setState(() {
-      _playerFor = null;
       _fetching = true;
       _fetchingList = true;
       _fetchUrl = url;
@@ -465,7 +451,6 @@ class _HomePageState extends State<HomePage> {
   /// 유튜브에서 검색해 썸네일·제목 목록을 띄운다.
   Future<void> _startSearch(String query, int gen) async {
     setState(() {
-      _playerFor = null;
       _fetching = true;
       _fetchingList = true;
       _fetchError = null;
@@ -533,14 +518,7 @@ class _HomePageState extends State<HomePage> {
       _fetchVideo(
         e.url,
         ++_fetchGen,
-        quick: MediaInfo(
-          id: e.id,
-          title: e.title,
-          uploader: e.uploader,
-          url: e.url,
-          durationSeconds: e.durationSeconds ?? 0,
-          thumbnail: e.thumbnail,
-        ),
+        quick: e.preview,
       ),
     );
     _jumpTo(0);
@@ -551,7 +529,6 @@ class _HomePageState extends State<HomePage> {
     if (!_canGoBack) return;
     _fetchGen++; // 조회 중이었다면 그 결과는 버린다
     setState(() {
-      _playerFor = null;
       _fetching = false;
       _fetchError = null;
       _quick = null;
@@ -563,59 +540,6 @@ class _HomePageState extends State<HomePage> {
       _savedVideo = null;
     });
     _jumpTo(_resultsOffset);
-  }
-
-  static String _videoKey(MediaInfo m) => youtubeVideoId(m.url) ?? m.url;
-
-  /// 정보 카드의 썸네일을 누르면 그 자리에서 영상을 재생한다.
-  /// 정보를 아직 받는 중이면 플레이어 자리만 먼저 띄우고, 정보가 오면 바로 시작한다.
-  /// 스트림 주소는 몇 시간 뒤 만료되므로 오래된 정보면 새로 조회한다.
-  void _play(MediaInfo shown) {
-    final info = _info;
-    if (info != null && !info.isFresh && !_downloading) {
-      _infoCache.remove(_videoKey(info));
-      unawaited(_fetchVideo(info.url, ++_fetchGen));
-    }
-    setState(() => _playerFor = _videoKey(shown));
-    if (widget.settings.theaterMode) _revealTheater();
-  }
-
-  void _closePlayer() => setState(() => _playerFor = null);
-
-  /// 영화관 모드: 플레이어를 화면 너비만큼 크게(정보 카드 위의 검은 띠). 다음에 볼 때도 기억한다.
-  void _toggleTheater() {
-    final on = !widget.settings.theaterMode;
-    unawaited(widget.settings.setTheaterMode(on));
-    setState(() {});
-    if (on) _revealTheater();
-  }
-
-  /// 영화관 모드의 검은 띠(영상 + 아래 조작 줄)를 화면 가운데로 스크롤한다. 띠 높이는 화면에 다 들어가게
-  /// 맞춰 두었으므로([_buildTheater]) 가운데에 두면 위아래가 잘리지 않는다. 좁은 화면이라 띠가 없으면 그대로 둔다.
-  void _revealTheater() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final band = _theaterKey.currentContext;
-      if (!mounted || band == null) return;
-      unawaited(
-        Scrollable.ensureVisible(
-          band,
-          alignment: 0.5,
-          duration: const Duration(milliseconds: 250),
-          curve: Curves.easeOut,
-        ),
-      );
-    });
-  }
-
-  /// 재생 중에 유튜브가 스트림 주소를 거절하면 정보를 새로 받는다. 받아 두면 다운로드도 새 주소를 쓴다.
-  Future<MediaInfo> _reloadForPlayer(MediaInfo old) async {
-    final key = _videoKey(old);
-    final fresh = await _b.fetchInfo(old.url);
-    _infoCache[key] = (fresh, DateTime.now());
-    if (mounted && _info != null && _videoKey(_info!) == key && !_downloading) {
-      setState(() => _info = fresh);
-    }
-    return fresh;
   }
 
   /// 화면이 새로 그려진 다음 스크롤 위치를 옮긴다.
@@ -795,9 +719,6 @@ class _HomePageState extends State<HomePage> {
         final gutter = wide ? 30.0 : 16.0;
         final pinFooter = box.maxHeight >= 420;
         final card = _ready ? _shown : _quick;
-        final theater = _theaterFor(card, wide);
-        // 내용은 가운데 1080 폭 안에 둔다. 영화관 모드의 플레이어만 그 밖(화면 너비)으로 나간다.
-        // 영화관 모드를 켜고 꺼도 위·아래 부분은 그대로 두고(입력 중인 글자·고른 옵션 유지) 사이에 띠만 넣고 뺀다.
         Widget page(Key key, List<Widget> children, {required double top, required double bottom}) => Center(
           key: key,
           child: ConstrainedBox(
@@ -815,10 +736,10 @@ class _HomePageState extends State<HomePage> {
         ];
         final after = [
           if (!_ready) ...[
-            if (_quick != null) _buildInfoCard(_quick!, wide, loading: true, playerAbove: theater),
+            if (_quick != null) _buildInfoCard(_quick!, wide, loading: true),
             _buildSetup(),
           ] else ...[
-            ..._buildMainCard(card, wide, playerAbove: theater),
+            ..._buildMainCard(card, wide),
             if (!pinFooter) ...[
               const SizedBox(height: 18),
               _buildFooter(wide, gutter),
@@ -834,9 +755,8 @@ class _HomePageState extends State<HomePage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    page(const ValueKey('top'), before, top: top, bottom: theater ? 16 : 0),
-                    if (theater) _buildTheater(box, loading: !_ready || _loadingVideo, footer: _ready && pinFooter),
-                    page(const ValueKey('bottom'), after, top: theater ? 16 : 0, bottom: 20),
+                    page(const ValueKey('top'), before, top: top, bottom: 0),
+                    page(const ValueKey('bottom'), after, top: 0, bottom: 20),
                   ],
                 ),
               ),
@@ -861,36 +781,6 @@ class _HomePageState extends State<HomePage> {
           url: _fetchUrl,
           durationSeconds: 0,
         );
-  }
-
-  /// 영화관 모드로 그리는지: 넓은 화면에서, 정보 카드의 영상을 앱에서 보는 중일 때.
-  bool _theaterFor(MediaInfo? card, bool wide) =>
-      wide &&
-      widget.settings.theaterMode &&
-      card != null &&
-      _playerFor != null &&
-      _playerFor == _videoKey(card);
-
-  /// 영화관 모드의 플레이어: 링크 입력 줄 아래에 화면 너비만큼, 바탕은 검게.
-  /// 플레이어(아래 화질·닫기 줄까지)가 한 화면에 다 보이도록 높이가 모자라면 폭을 줄인다.
-  Widget _buildTheater(BoxConstraints box, {required bool loading, bool footer = false}) {
-    // 영상 아래 조작 줄(약 40)과 위아래 여백을 빼고, 아래에 고정된 저장 줄([footer], 약 70)이 있으면 그만큼 더 뺀다.
-    // 그래야 가운데로 스크롤했을 때([_revealTheater]) 띠 전체가 한 화면에 들어온다.
-    final maxVideoHeight = math.max(240.0, box.maxHeight - (footer ? 220 : 150));
-    final width = math.min(box.maxWidth, maxVideoHeight * 16 / 9);
-    return Theme(
-      data: ytdlTheme(Brightness.dark),
-      child: ColoredBox(
-        key: _theaterKey,
-        color: Colors.black,
-        child: Center(
-          child: SizedBox(
-            width: width,
-            child: _buildPlayer(loading, wide: true),
-          ),
-        ),
-      ),
-    );
   }
 
   Widget _buildHeader(bool wide) {
@@ -992,6 +882,7 @@ class _HomePageState extends State<HomePage> {
           playlist: _playlist!,
           settings: widget.settings,
           onAdd: _enqueuePlaylist,
+          onPlay: widget.onPlay,
         ),
       ],
       if (_showResults) ...[
@@ -1003,6 +894,7 @@ class _HomePageState extends State<HomePage> {
           wide: wide,
           loadingMore: identical(_loadingMoreFor, _search),
           onOpen: _openResult,
+          onPlay: widget.onPlay,
           onAdd: _enqueueResult,
           onMore: _searchMore,
         ),
@@ -1039,20 +931,20 @@ class _HomePageState extends State<HomePage> {
     ];
   }
 
-  /// 정보 카드와 저장 옵션. [playerAbove] 면 플레이어는 카드 위 영화관 모드 자리에 있으므로 카드에는 제목만 둔다.
-  List<Widget> _buildMainCard(MediaInfo? shown, bool wide, {bool playerAbove = false}) {
+  /// 정보 카드와 저장 옵션.
+  List<Widget> _buildMainCard(MediaInfo? shown, bool wide) {
     // 조회 중에도 저장 형식·화질은 먼저 고를 수 있다.
     final loading = _loadingVideo;
     return [
       if (shown != null) ...[
-        if (!playerAbove) const SizedBox(height: 16),
+        const SizedBox(height: 16),
         if (wide)
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
                 flex: 9,
-                child: _buildInfoCard(shown, wide, loading: loading, playerAbove: playerAbove),
+                child: _buildInfoCard(shown, wide, loading: loading),
               ),
               const SizedBox(width: 16),
               Expanded(
@@ -1210,7 +1102,6 @@ class _HomePageState extends State<HomePage> {
     MediaInfo info,
     bool wide, {
     bool loading = false,
-    bool playerAbove = false,
   }) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
@@ -1245,7 +1136,7 @@ class _HomePageState extends State<HomePage> {
                 child: Material(
                   type: MaterialType.transparency,
                   child: InkWell(
-                    onTap: () => _play(info),
+                    onTap: () => widget.onPlay(info.entry),
                     child: Center(
                       child: DecoratedBox(
                         decoration: const BoxDecoration(
@@ -1323,22 +1214,6 @@ class _HomePageState extends State<HomePage> {
         ],
       ),
     );
-    // 영화관 모드면 플레이어는 위쪽 검은 띠에 있고, 카드에는 제목·채널만 둔다.
-    if (playerAbove) {
-      return Card(clipBehavior: Clip.antiAlias, child: details);
-    }
-    final player = _playerFor != null && _playerFor == _videoKey(info)
-        ? _buildPlayer(loading, wide: wide)
-        : null;
-    if (player != null) {
-      return Card(
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [player, details],
-        ),
-      );
-    }
     return Card(
       clipBehavior: Clip.antiAlias,
       child: wide
@@ -1361,49 +1236,6 @@ class _HomePageState extends State<HomePage> {
                 ],
               ),
             ),
-    );
-  }
-
-  /// 정보 카드 위쪽(영화관 모드면 화면 너비)의 플레이어. 정보를 받는 중이면 자리만 잡아 두고 기다린다.
-  /// 영화관 모드는 넓은 화면([wide])에서만 고를 수 있다(좁은 화면은 이미 화면 너비로 보인다).
-  Widget _buildPlayer(bool loading, {required bool wide}) {
-    final info = _info;
-    if (info != null && !loading) {
-      return StreamPlayer(
-        // 영상마다 하나. 주소만 새로 받거나(아래 reload) 영화관 모드로 자리를 옮겨도 새로 만들지 않는다.
-        key: _playerKeyOf(_videoKey(info)),
-        info: info,
-        active: widget.active,
-        onClose: _closePlayer,
-        reload: () => _reloadForPlayer(info),
-        theater: wide && widget.settings.theaterMode,
-        onTheater: wide ? _toggleTheater : null,
-      );
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const AspectRatio(
-          aspectRatio: 16 / 9,
-          child: ColoredBox(
-            color: Colors.black,
-            child: Center(
-              child: CircularProgressIndicator(color: Colors.white),
-            ),
-          ),
-        ),
-        Align(
-          alignment: Alignment.centerRight,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(10, 4, 4, 0),
-            child: TextButton.icon(
-              onPressed: _closePlayer,
-              icon: const Icon(Icons.close, size: 18),
-              label: const Text('닫기'),
-            ),
-          ),
-        ),
-      ],
     );
   }
 

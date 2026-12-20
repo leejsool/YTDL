@@ -21,6 +21,9 @@ class StreamPlayer extends StatefulWidget {
     required this.info,
     this.active = true,
     this.onClose,
+    this.onNext,
+    this.onPrevious,
+    this.resumeRequest = 0,
     this.reload,
     this.theater = false,
     this.onTheater,
@@ -40,6 +43,9 @@ class StreamPlayer extends StatefulWidget {
   /// 이 플레이어가 있는 탭이 보이는 중인지. 다른 탭으로 가면 멈춘다.
   final bool active;
   final VoidCallback? onClose;
+  final VoidCallback? onNext;
+  final VoidCallback? onPrevious;
+  final int resumeRequest;
 
   /// 테스트에서 재생 상태(위치·소리 트랙)를 확인하려고 새로 만든 플레이어를 넘겨받는다.
   @visibleForTesting
@@ -71,6 +77,8 @@ class _StreamPlayerState extends State<StreamPlayer> {
   StreamSubscription<String>? _errors;
   StreamSubscription<String>? _refused;
   StreamSubscription<bool>? _bufferingSub;
+  StreamSubscription<bool>? _completedSub;
+  final _videoKey = GlobalKey<VideoState>();
 
   /// mpv 가 받아 둔 게 모자라 기다리는 중(건너뛴 직후 등). 스피너는 [_opening] 과 합쳐 하나만 보인다.
   bool _buffering = false;
@@ -118,6 +126,16 @@ class _StreamPlayerState extends State<StreamPlayer> {
   void initState() {
     super.initState();
     StreamPlayer.debugOnPlayer?.call(_player);
+    _completedSub = _player.stream.completed.listen((done) async {
+      if (!done || _disposed || _opening || _recovering || _error != null ||
+          !widget.active || widget.onNext == null) {
+        return;
+      }
+      // 전체 화면은 현재 Video에 연결된 별도 경로이므로 교체 전에 먼저 닫는다.
+      final video = _videoKey.currentState;
+      if (video != null && video.isFullscreen()) await video.exitFullscreen();
+      if (!_disposed && widget.active) widget.onNext?.call();
+    });
     _bufferingSub = _player.stream.buffering.listen((b) {
       if (mounted && b != _buffering) setState(() => _buffering = b);
     });
@@ -143,6 +161,9 @@ class _StreamPlayerState extends State<StreamPlayer> {
   void didUpdateWidget(StreamPlayer old) {
     super.didUpdateWidget(old);
     if (old.active && !widget.active) unawaited(_player.pause());
+    if (widget.active && old.resumeRequest != widget.resumeRequest && !_opening) {
+      unawaited(_player.play());
+    }
   }
 
   @override
@@ -150,6 +171,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
     _disposed = true;
     unawaited(_errors?.cancel());
     unawaited(_refused?.cancel());
+    unawaited(_completedSub?.cancel());
     unawaited(_bufferingSub?.cancel());
     unawaited(_player.dispose());
     _quality.dispose();
@@ -238,6 +260,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
     try {
       // 유튜브를 직접 읽지 않고 앱 안의 중계 서버를 거친다(끊김·속도 제한 대비, [StreamProxy]).
       final proxy = await StreamProxy.instance;
+      if (_disposed || gen != _openGen) return;
       _refused ??= proxy.refused.listen((url) {
         if (url == _videoUrl || url == _audioUrl) {
           _streamFailed('유튜브가 영상 주소를 받아 주지 않아요(주소 만료 등).', sound: url == _audioUrl);
@@ -376,6 +399,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
                 color: Colors.black,
                 child: _withControlBars(
                   Video(
+                    key: _videoKey,
                     controller: _video,
                     controls: AdaptiveVideoControls,
                   ),
@@ -468,8 +492,17 @@ class _StreamPlayerState extends State<StreamPlayer> {
               else if (current != null)
                 Text('${current}p', style: theme.textTheme.labelLarge),
               const Spacer(),
+              if (widget.onPrevious != null)
+                IconButton(tooltip: '이전 영상', onPressed: widget.onPrevious,
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.skip_previous_rounded)),
+              if (widget.onNext != null)
+                IconButton(tooltip: '다음 영상', onPressed: widget.onNext,
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.skip_next_rounded)),
               if (widget.onClose != null)
                 TextButton.icon(
+                  style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 6)),
                   onPressed: widget.onClose,
                   icon: const Icon(Icons.close, size: 18),
                   label: const Text('닫기'),

@@ -14,15 +14,18 @@ class PlaylistPanel extends StatefulWidget {
     required this.playlist,
     required this.settings,
     required this.onAdd,
+    required this.onPlay,
   });
 
   final PlaylistInfo playlist;
 
   /// 형식·화질의 처음 값(옵션 탭 기본값).
   final AppSettings settings;
+  final ValueChanged<PlaylistEntry> onPlay;
 
   /// 고른 영상들을 같은 옵션으로 대기열에 담는다.
-  final void Function(List<PlaylistEntry> entries, DownloadOptions options) onAdd;
+  final void Function(List<PlaylistEntry> entries, DownloadOptions options)
+  onAdd;
 
   @override
   State<PlaylistPanel> createState() => _PlaylistPanelState();
@@ -233,21 +236,42 @@ class _PlaylistPanelState extends State<PlaylistPanel> {
               }
             }),
           ),
-          SizedBox(
-            width: 80,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: AspectRatio(
-                aspectRatio: 16 / 9,
-                child: e.thumbnail == null
-                    ? ColoredBox(color: colors.surfaceContainerHighest)
-                    : Image.network(
-                        e.thumbnail!,
-                        fit: BoxFit.cover,
-                        cacheWidth: 160,
-                        errorBuilder: (_, _, _) =>
-                            ColoredBox(color: colors.surfaceContainerHighest),
+          Tooltip(
+            message: '재생 탭에서 보기',
+            child: GestureDetector(
+              onTap: () => widget.onPlay(e),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  SizedBox(
+                    width: 80,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: AspectRatio(
+                        aspectRatio: 16 / 9,
+                        child: e.thumbnail == null
+                            ? ColoredBox(color: colors.surfaceContainerHighest)
+                            : Image.network(
+                                e.thumbnail!,
+                                fit: BoxFit.cover,
+                                cacheWidth: 160,
+                                errorBuilder: (_, _, _) => ColoredBox(
+                                  color: colors.surfaceContainerHighest,
+                                ),
+                              ),
                       ),
+                    ),
+                  ),
+                  const CircleAvatar(
+                    radius: 14,
+                    backgroundColor: Colors.black54,
+                    child: Icon(
+                      Icons.play_arrow,
+                      size: 20,
+                      color: Colors.white,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),

@@ -37,11 +37,13 @@ class SearchResultsPanel extends StatelessWidget {
     required this.loadingMore,
     required this.onOpen,
     required this.onAdd,
+    required this.onPlay,
     required this.onMore,
   });
 
   final SearchResults results;
   final AppSettings settings;
+  final ValueChanged<PlaylistEntry> onPlay;
   final DownloadQueue queue;
   final bool wide;
   final bool loadingMore;
@@ -121,6 +123,12 @@ class SearchResultsPanel extends StatelessWidget {
     final buttons = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        IconButton(
+          tooltip: '재생 탭에서 보기',
+          visualDensity: VisualDensity.compact,
+          onPressed: () => onPlay(e),
+          icon: const Icon(Icons.play_circle_outline),
+        ),
         _addButton(e, MediaKind.audio),
         const SizedBox(width: 6),
         _addButton(e, MediaKind.video),

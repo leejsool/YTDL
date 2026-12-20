@@ -3,6 +3,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../backend/backend.dart';
+import '../models.dart';
+import '../state/video_catalog.dart';
+import 'playback_page.dart';
 import '../state/app_state.dart';
 import '../state/download_queue.dart';
 import '../widgets/edit_media_icon.dart';
@@ -13,7 +16,7 @@ import 'options_page.dart';
 import 'queue_page.dart';
 import 'video_edit_page.dart';
 
-/// 화면 폭에 맞춰 메뉴를 배치하고 두 탭의 상태를 유지한다.
+/// 화면 폭에 맞춰 메뉴를 배치하고 각 탭의 상태를 유지한다.
 class AppShell extends StatefulWidget {
   const AppShell({super.key, required this.backend});
 
@@ -40,12 +43,30 @@ class _AppShellState extends State<AppShell> {
     },
   );
 
+  late final _catalog = VideoCatalog(widget.backend);
+  final _home = GlobalKey<HomePageState>();
+  final _playback = GlobalKey<PlaybackPageState>();
+
+  void _play(PlaylistEntry entry) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _index = _tabPlay);
+    _playback.currentState!.open(entry);
+  }
+
+  void _download(PlaylistEntry entry) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (_home.currentState!.openDownload(entry)) {
+      setState(() => _index = _tabHome);
+    }
+  }
+
   // 탭 번호
-  static const _tabHome = 0;
-  static const _tabQueue = 1;
-  static const _tabAudio = 2;
-  static const _tabVideo = 3;
-  static const _tabOptions = 4;
+  static const _tabPlay = 0;
+  static const _tabHome = 1;
+  static const _tabQueue = 2;
+  static const _tabAudio = 3;
+  static const _tabVideo = 4;
+  static const _tabOptions = 5;
 
   int _index = _tabHome;
   int _seenRequests = 0;
@@ -97,8 +118,17 @@ class _AppShellState extends State<AppShell> {
     final body = IndexedStack(
       index: _index,
       children: [
+        PlaybackPage(
+          key: _playback,
+          catalog: _catalog,
+          settings: _settings,
+          onDownload: _download,
+          active: _index == _tabPlay,
+        ),
         HomePage(
-          backend: widget.backend,
+          key: _home,
+          catalog: _catalog,
+          onPlay: _play,
           recent: _recent,
           editController: _edit,
           videoController: _videoEdit,
@@ -137,6 +167,11 @@ class _AppShellState extends State<AppShell> {
     );
     final destinations = [
       const NavigationDestination(
+        icon: Icon(Icons.smart_display_outlined),
+        selectedIcon: Icon(Icons.smart_display),
+        label: '재생',
+      ),
+      const NavigationDestination(
         icon: Icon(Icons.download_outlined),
         label: '다운로드',
       ),
@@ -144,14 +179,8 @@ class _AppShellState extends State<AppShell> {
         icon: _QueueIcon(queue: _queue),
         label: '대기열',
       ),
-      const NavigationDestination(
-        icon: EditMediaIcon.audio(),
-        label: '음원 편집',
-      ),
-      const NavigationDestination(
-        icon: EditMediaIcon.video(),
-        label: '영상 편집',
-      ),
+      const NavigationDestination(icon: EditMediaIcon.audio(), label: '음원 편집'),
+      const NavigationDestination(icon: EditMediaIcon.video(), label: '영상 편집'),
       const NavigationDestination(
         icon: Icon(Icons.settings_outlined),
         label: '옵션',
@@ -173,61 +202,64 @@ class _AppShellState extends State<AppShell> {
                     horizontal: wide ? 12 : 16,
                     vertical: wide ? 24 : 11,
                   ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 4),
-                        child: Row(
-                          children: [
-                            Image(
-                              image: AssetImage('assets/icon/icon.png'),
-                              width: 34,
-                              height: 34,
-                            ),
-                            SizedBox(width: 8),
-                            Text(
-                              'YTDL',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 24,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: -1,
+                  child: SingleChildScrollView(
+                    physics: wide ? null : const NeverScrollableScrollPhysics(),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 4),
+                          child: Row(
+                            children: [
+                              Image(
+                                image: AssetImage('assets/icon/icon.png'),
+                                width: 34,
+                                height: 34,
                               ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (wide) ...[
-                        const SizedBox(height: 28),
-                        for (var i = 0; i < destinations.length; i++)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: TextButton.icon(
-                              onPressed: () => setState(() => _index = i),
-                              style: TextButton.styleFrom(
-                                foregroundColor: i == _index
-                                    ? Colors.white
-                                    : const Color(0xFFC0B3D4),
-                                backgroundColor: i == _index
-                                    ? const Color(0xFF47345E)
-                                    : null,
-                                alignment: Alignment.centerLeft,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                ),
-                                minimumSize: const Size.fromHeight(44),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(9),
+                              SizedBox(width: 8),
+                              Text(
+                                'YTDL',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 24,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: -1,
                                 ),
                               ),
-                              icon: destinations[i].icon,
-                              label: Text(destinations[i].label),
-                            ),
+                            ],
                           ),
+                        ),
+                        if (wide) ...[
+                          const SizedBox(height: 28),
+                          for (var i = 0; i < destinations.length; i++)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: TextButton.icon(
+                                onPressed: () => setState(() => _index = i),
+                                style: TextButton.styleFrom(
+                                  foregroundColor: i == _index
+                                      ? Colors.white
+                                      : const Color(0xFFC0B3D4),
+                                  backgroundColor: i == _index
+                                      ? const Color(0xFF47345E)
+                                      : null,
+                                  alignment: Alignment.centerLeft,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                  ),
+                                  minimumSize: const Size.fromHeight(44),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(9),
+                                  ),
+                                ),
+                                icon: destinations[i].icon,
+                                label: Text(destinations[i].label),
+                              ),
+                            ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -240,6 +272,9 @@ class _AppShellState extends State<AppShell> {
           ? null
           : NavigationBar(
               height: 62,
+              labelTextStyle: const WidgetStatePropertyAll(
+                TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+              ),
               backgroundColor: scheme.surface,
               indicatorColor: scheme.secondaryContainer,
               selectedIndex: _index,

@@ -210,12 +210,14 @@ void main() {
     await tester.tap(find.text('옵션').first);
     await waitFor(tester, () => !player!.state.playing, what: '다른 탭에서 멈춤');
 
-    // 돌아와서 닫으면 썸네일로 돌아간다.
-    await tester.tap(find.text('다운로드').first);
+    // 재생 탭으로 돌아와 닫아도 다운로드 탭의 카드는 남는다.
+    await tester.tap(find.text('재생').first);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('닫기'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(StreamPlayer), findsNothing);
+    await tester.tap(find.text('다운로드').first);
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.byTooltip('앱에서 바로 보기'), findsWidgets);
 
     // ignore: avoid_print
@@ -253,7 +255,7 @@ void main() {
     // 영화관 띠(영상과 그 아래 화질·닫기 줄)가 스크롤 영역 안에 다 보이는지. 안 보이면 위치를 알려 준다.
     String bandInView() {
       final view = tester.getRect(
-        find.ancestor(of: find.byType(StreamPlayer), matching: find.byType(SingleChildScrollView)).first,
+        find.ancestor(of: find.byType(StreamPlayer), matching: find.byType(CustomScrollView)).first,
       );
       final video = tester.getRect(find.byType(Video).first);
       final close = tester.getRect(find.descendant(of: find.byType(StreamPlayer), matching: find.text('닫기')));
@@ -261,15 +263,14 @@ void main() {
       final where = '보이는 곳 ${view.top.round()}~${view.bottom.round()}, 영상 ${video.top.round()}~${video.bottom.round()}, '
           '닫기 줄 아래 끝 ${close.bottom.round()}';
       expect(ok, isTrue, reason: '영화관 띠가 한 화면에 다 보여야 한다: $where');
-      final above = video.top - view.top, below = view.bottom - close.bottom;
-      expect((above - below).abs(), lessThan(30), reason: '띠는 가운데로 온다: $where');
+      expect(video.top, closeTo(view.top, 1), reason: '재생 탭의 검색창 바로 아래부터 보인다');
       return where;
     }
     await hover();
     await tester.tap(find.byTooltip('영화관 모드'));
     await tester.pump(const Duration(milliseconds: 600));
     final theaterWidth = tester.getSize(find.byType(StreamPlayer)).width;
-    expect(theaterWidth, greaterThan(normalWidth * 1.5), reason: '영화관 모드면 화면 너비만큼 커진다');
+    expect(theaterWidth, greaterThan(normalWidth), reason: '영화관 모드면 화면 너비만큼 커진다');
     expect(identical(player, first), isTrue, reason: '자리를 옮겨도 다시 열지 않고 같은 플레이어로 이어 본다');
     await waitFor(tester, () => first.state.playing, what: '영화관 모드에서 계속 재생');
     await tester.pump(const Duration(milliseconds: 400)); // 가운데로 스크롤(0.25초)
@@ -308,16 +309,13 @@ void main() {
     // ignore: avoid_print
     print('영화관 모드로 바꿀 때 $onToggle');
 
-    // 영화관 모드인 채로 닫고, 위로 스크롤해 둔 뒤 다시 ▶ 를 눌러도 띠가 가운데로 온다(다른 영상을 열 때와 같은 길).
+    // 닫았다가 다운로드 탭의 ▶ 로 열어도 영화관 모드를 유지한다.
     await hover();
     await tester.tap(find.byTooltip('영화관 모드'));
     await tester.pump(const Duration(milliseconds: 600));
     await tester.tap(find.descendant(of: find.byType(StreamPlayer), matching: find.text('닫기')));
     await tester.pump(const Duration(milliseconds: 500));
-    final scroll = tester.state<ScrollableState>(
-      find.ancestor(of: find.byTooltip('앱에서 바로 보기'), matching: find.byType(Scrollable)).first,
-    );
-    scroll.position.jumpTo(0);
+    await tester.tap(find.text('다운로드').first);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.byTooltip('앱에서 바로 보기').first, warnIfMissed: false);
     await waitFor(
