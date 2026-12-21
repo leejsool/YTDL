@@ -9,6 +9,7 @@ import '../models.dart';
 import '../util/names.dart';
 import 'backend.dart';
 import 'gain_args.dart';
+import 'info_standby.dart';
 import 'video_args.dart';
 import 'ytdlp_args.dart';
 
@@ -156,7 +157,7 @@ class DesktopBackend extends Backend {
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - last > const Duration(days: 1).inMilliseconds) {
       scheduleEngineUpdate(
-        () => _withoutStandby(() async {
+        () => standby.suspend(() async {
           await Process.run(_ytdlp, [
             '-U',
           ], environment: _env).timeout(const Duration(seconds: 60));
@@ -267,105 +268,20 @@ class DesktopBackend extends Backend {
   }
 
   // ---------------------------------------------------------------- 정보
-  List<String> get _infoArgs => [
-    ..._common,
-    '--no-playlist',
-    '--extractor-args',
-    'youtube:skip=hls',
-    '--dump-single-json',
-  ];
-
-  // --batch-file - 는 표준 입력이 닫힐 때까지 URL을 기다린다.
-  // 주소를 넣기 전에 실행 파일 압축 해제와 초기화를 마치도록 한 개만 준비한다.
-  Future<Process?>? _standby;
-  bool _standbyEnabled = false;
-  int _updating = 0;
-
   @override
-  Future<void> setInfoStandby(bool enabled) async {
-    _standbyEnabled = enabled;
-    if (enabled) {
-      _prepareNextInfo();
-    } else {
-      await _releaseStandby();
-    }
-  }
-
-  void _prepareNextInfo() {
-    if (!_standbyEnabled || _updating > 0) return;
-    _standby ??= _startStandby();
-  }
-
-  Future<Process?> _startStandby() async {
-    try {
-      return await Process.start(
-        _ytdlp,
-        [..._infoArgs, '--batch-file', '-'],
-        environment: _env,
-      );
-    } on ProcessException {
-      return null;
-    }
-  }
-
-  Future<Process?>? _takeStandby() {
-    final pending = _standby;
-    _standby = null;
-    return pending;
-  }
-
-  Future<void> _releaseStandby() async {
-    final process = await _takeStandby();
-    if (process != null) await _finishStandby(process, null);
-  }
-
-  // Windows에서는 실행 중인 파일을 바꿀 수 없으므로 먼저 대기를 끝낸다.
-  Future<T> _withoutStandby<T>(Future<T> Function() update) async {
-    _updating++;
-    try {
-      await _releaseStandby();
-      return await update();
-    } finally {
-      _updating--;
-      _prepareNextInfo();
-    }
-  }
-
-  Future<ProcessResult?> _finishStandby(Process process, String? url) async {
-    try {
-      if (url != null) process.stdin.add(utf8.encode('$url\n'));
-      const decoder = Utf8Decoder(allowMalformed: true);
-      final logs = await Future.wait([
-        process.stdout.transform(decoder).join(),
-        process.stderr.transform(decoder).join(),
-        process.stdin.close().then((_) => ''),
-      ], eagerError: true);
-      final code = await process.exitCode;
-      return ProcessResult(process.pid, code, logs[0], logs[1]);
-    } on IOException {
-      // 대기 중에 프로세스가 종료됐으면 일반 조회로 복구한다.
-      process.kill();
-      await process.exitCode;
-      return null;
-    }
-  }
+  late final InfoStandby standby = InfoStandby(
+    (args) => Process.start(_ytdlp, [..._common, ...args], environment: _env),
+  );
 
   @override
   Future<MediaInfo> fetchInfo(String url) =>
       withEngine(() => _fetchInfo(url));
 
   Future<MediaInfo> _fetchInfo(String url) async {
-    ProcessResult? r;
-    if (!url.contains(RegExp(r'\s'))) {
-      final process = await _takeStandby();
-      if (process != null) {
-        r = await _finishStandby(process, url);
-      }
-    }
-    _prepareNextInfo();
-    r ??= await Process.run(
+    final prepared = await standby.run(url, playback: false);
+    final r = prepared ?? await Process.run(
       _ytdlp,
-      [..._infoArgs, '--', url],
+      [..._common, ...InfoStandby.args(false), '--', url],
       environment: _env,
       stdoutEncoding: utf8,
       stderrEncoding: utf8,
@@ -952,7 +868,7 @@ class DesktopBackend extends Backend {
 
   @override
   Future<String> updateEngine() =>
-      withEngine(() => _withoutStandby(_updateEngine));
+      withEngine(() => standby.suspend(_updateEngine));
 
   Future<String> _updateEngine() async {
     final r = await Process.run(

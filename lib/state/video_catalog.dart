@@ -11,9 +11,26 @@ class VideoCatalog {
   late Future<void> ready;
   final _cache = <String, MediaInfo>{};
   final _pending = <String, Future<MediaInfo>>{};
+  final _playback = <String, MediaInfo>{};
+  final _opening = <String, Future<MediaInfo>>{};
+  bool _prepared = false;
+  bool? _standby;
 
   Future<void> prepare(SetupCallback onStatus) =>
-      ready = backend.prepare(onStatus);
+      ready = backend.prepare(onStatus).then((_) {
+        _prepared = true;
+        setStandby(_standby);
+      });
+
+  /// 화면이 보이고 엔진 준비가 끝난 뒤에만 현재 탭용 프로세스를 둔다.
+  void setStandby(bool? playback) {
+    _standby = playback;
+    if (_prepared) {
+      unawaited(
+        backend.setInfoStandby(playback != null, playback: playback == true),
+      );
+    }
+  }
 
   static String keyOf(String url) => youtubeVideoId(url) ?? url;
 
@@ -26,10 +43,48 @@ class VideoCatalog {
     return info;
   }
 
+  Future<MediaInfo> play(String url) async {
+    await ready;
+    final key = keyOf(url);
+    final full = cached(url);
+    if (full != null) return full;
+    final pending = _pending[key];
+    if (pending != null) return pending;
+    final info = _playback[key];
+    if (info != null &&
+        DateTime.now().difference(info.fetchedAt).inMinutes < 30) {
+      return info;
+    }
+    return _opening[key] ??= _open(key, url);
+  }
+
+  Future<MediaInfo> _open(String key, String url) async {
+    try {
+      MediaInfo? info;
+      try {
+        info = await backend.fetchPlaybackInfo(url);
+      } on Exception {
+        // 일부 영상이나 엔진 버전은 간소화한 조회를 지원하지 않는다.
+      }
+      if (info == null || !info.canPlay || info.id != key) {
+        return await fetch(url);
+      }
+      // 다운로드의 화질·언어 선택에 필요한 전체 형식 목록을 덮어쓰지 않는다.
+      _playback.remove(key);
+      if (_playback.length >= 20) _playback.remove(_playback.keys.first);
+      return _playback[key] = info;
+    } finally {
+      unawaited(_opening.remove(key));
+    }
+  }
+
   Future<MediaInfo> fetch(String url, {bool refresh = false}) async {
     await ready;
     final key = keyOf(url);
-    if (refresh) _cache.remove(key);
+    if (refresh) {
+      _cache.remove(key);
+      _playback.remove(key);
+    }
     final info = cached(url);
     if (info != null) return info;
     return _pending[key] ??= _load(key, url);
@@ -38,6 +93,7 @@ class VideoCatalog {
   Future<MediaInfo> _load(String key, String url) async {
     try {
       final info = await backend.fetchInfo(url);
+      _playback.remove(key);
       // 원본 JSON에 스트림 정보가 많아 오래 재생해도 메모리가 계속 늘지 않도록 한다.
       _cache.remove(key);
       if (_cache.length >= 20) _cache.remove(_cache.keys.first);

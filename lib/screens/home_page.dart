@@ -155,7 +155,6 @@ class HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _b.onSharedText = null;
-    unawaited(_b.setInfoStandby(false));
     widget.settings.removeListener(_onSettings);
     _urlCtl.dispose();
     _scroll.dispose();
@@ -195,7 +194,6 @@ class HomePageState extends State<HomePage> {
         }
       });
       if (!mounted) return;
-      unawaited(_b.setInfoStandby(true));
       setState(() => _ready = true);
       // 엔진 준비 중 공유받은 재생목록·검색어는 여기서 처리한다.
       if (!_fetching && _urlCtl.text.isNotEmpty) unawaited(_fetch());

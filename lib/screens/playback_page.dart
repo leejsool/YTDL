@@ -277,7 +277,9 @@ class PlaybackPageState extends State<PlaybackPage> {
       _info = null;
     });
     try {
-      final info = await widget.catalog.fetch(entry.url, refresh: refresh);
+      final info = refresh
+          ? await widget.catalog.fetch(entry.url, refresh: true)
+          : await widget.catalog.play(entry.url);
       if (!mounted || gen != _playGen) return;
       setState(() {
         _info = info;

@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -8,6 +8,7 @@ import '../models.dart';
 import '../util/names.dart';
 import 'backend.dart';
 import 'gain_args.dart';
+import 'info_standby.dart';
 import 'video_args.dart';
 import 'ytdlp_args.dart';
 
@@ -76,7 +77,7 @@ class AndroidBackend extends Backend {
       final now = DateTime.now().millisecondsSinceEpoch;
       if (now - last > const Duration(hours: 24).inMilliseconds) {
         scheduleEngineUpdate(() async {
-          await _method.invokeMethod<String>('update');
+          await standby.suspend(() => _method.invokeMethod<String>('update'));
           await prefs.setInt('lastUpdateCheck', now);
         });
       }
@@ -84,11 +85,41 @@ class AndroidBackend extends Backend {
   }
 
   @override
+  late final InfoStandby standby = InfoStandby(_startInfo);
+
+  Future<Process> _startInfo(List<String> args) async {
+    final paths = await _method.invokeMapMethod<String, String>('infoPaths');
+    final bin = paths!['bin']!;
+    final root = paths['root']!;
+    final packages = '$root/packages';
+    final python = '$packages/python/usr';
+    return Process.start('$bin/libpython.so', [
+      '$root/yt-dlp/yt-dlp',
+      '--js-runtimes', 'quickjs:$bin/libqjs.so',
+      '--ffmpeg-location', '$bin/libffmpeg.so',
+      '--no-cache-dir',
+      '--no-warnings',
+      ...args,
+    ], environment: {
+      'LD_LIBRARY_PATH': '$python/lib:$packages/ffmpeg/usr/lib:$packages/aria2c/usr/lib',
+      'SSL_CERT_FILE': '$python/etc/tls/cert.pem',
+      'PATH': '${Platform.environment['PATH']}:$bin',
+      'PYTHONHOME': python,
+      'HOME': python,
+      'TMPDIR': paths['tmp']!,
+      'PYTHONIOENCODING': 'utf-8',
+    });
+  }
+
+  @override
   Future<MediaInfo> fetchInfo(String url) =>
       withEngine(() => _fetchInfo(url));
 
   Future<MediaInfo> _fetchInfo(String url) async {
-    final json = await _method.invokeMethod<String>('getInfo', {'url': url});
+    final prepared = await standby.run(url, playback: false);
+    final json = prepared != null && prepared.exitCode == 0
+        ? prepared.stdout as String
+        : await _method.invokeMethod<String>('getInfo', {'url': url});
     // yt-dlp가 경고 줄을 섞어 내보낼 수 있어 JSON 객체 줄만 골라낸다.
     final line = (json ?? '')
         .split('\n')
@@ -97,7 +128,7 @@ class AndroidBackend extends Backend {
           orElse: () => throw Exception('영상 정보를 읽지 못했습니다.'),
         );
     return MediaInfo.fromJson(
-      jsonDecode(line) as Map<String, dynamic>,
+      await decodeJsonOffThread(line),
       url,
       raw: line,
     );
@@ -379,7 +410,7 @@ class AndroidBackend extends Backend {
   }
 
   @override
-  Future<String> updateEngine() => withEngine(_updateEngine);
+  Future<String> updateEngine() => withEngine(() => standby.suspend(_updateEngine));
 
   Future<String> _updateEngine() async {
     final r = await _method.invokeMethod<String>('update');

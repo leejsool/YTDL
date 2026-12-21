@@ -22,6 +22,7 @@ class StreamProxy {
 
   final HttpServer _server;
   final Map<String, Uri> _targets = {};
+  final _waiting = <String, _FirstRequest>{};
   int _next = 0;
   final _refused = StreamController<String>.broadcast();
 
@@ -39,14 +40,35 @@ class StreamProxy {
   static const _flushEvery = 1024 * 1024;
 
   /// [url] 을 이 서버를 거쳐 읽는 주소로 바꾼다.
-  String register(String url) {
+  String register(String url, {bool preconnect = false}) {
     final id = '${_next++}';
-    _targets[id] = Uri.parse(url);
+    final target = _targets[id] = Uri.parse(url);
+    if (preconnect) {
+      // mpv 의 첫 GET 과 같은 범위로 연결한다. 응답 본문은 실제 요청이 올 때부터 읽는다.
+      final client = _client();
+      final response = _get(client, target, 0, chunkSize - 1);
+      // mpv 가 요청하기 전에 실패해도 그 요청에서 오류를 처리한다.
+      response.ignore();
+      _waiting[id] = _FirstRequest(client, response,
+          Timer(const Duration(seconds: 8), () => _cancel(id)));
+    }
     // 오래된 주소(다른 영상·다른 화질)는 잊는다. 지금 쓰는 영상 + 소리만 있으면 된다.
     while (_targets.length > 16) {
-      _targets.remove(_targets.keys.first);
+      final old = _targets.keys.first;
+      _cancel(old);
+      _targets.remove(old);
     }
     return 'http://127.0.0.1:${_server.port}/$id';
+  }
+
+  HttpClient _client() => HttpClient()..connectionTimeout = const Duration(seconds: 10);
+
+  void cancelPreconnect(String url) => _cancel(Uri.parse(url).pathSegments.first);
+
+  void _cancel(String id) {
+    final waiting = _waiting.remove(id);
+    waiting?.timer.cancel();
+    waiting?.client.close(force: true);
   }
 
   Future<void> _handle(HttpRequest req) async {
@@ -61,7 +83,12 @@ class StreamProxy {
       return;
     }
     // mpv 가 연결을 끊으면(건너뛰기·닫기) 받던 것도 바로 멈추도록 요청마다 따로 만든다.
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    final header = req.headers.value(HttpHeaders.rangeHeader);
+    final reuse = req.method == 'GET' && (header == null || header == 'bytes=0-');
+    final waiting = reuse ? _waiting.remove(id) : null;
+    waiting?.timer.cancel();
+    if (!reuse && req.method == 'GET') _cancel(id);
+    final client = waiting?.client ?? _client();
     final took = Stopwatch()..start();
     var sent = 0;
     var gone = false;
@@ -79,7 +106,7 @@ class StreamProxy {
       // 재생 실패로 바로 처리된다(머리말을 먼저 보내면 바꿀 수 없다).
       var firstEnd = _chunkEnd(start);
       if (askedEnd != null && askedEnd < firstEnd) firstEnd = askedEnd;
-      HttpClientResponse? first = await _get(client, target, start, firstEnd);
+      HttpClientResponse? first = await (waiting?.response ?? _get(client, target, start, firstEnd));
       if (first.statusCode != HttpStatus.partialContent && first.statusCode != HttpStatus.ok) {
         if (!gone && _expired(first.statusCode)) _refused.add(self);
         await _reject(res, first);
@@ -151,7 +178,7 @@ class StreamProxy {
             unflushed += part.length;
             // mpv 가 다 받아 갈 때까지 기다린다(mpv 버퍼가 차면 여기서 멈춘다). 유튜브에서 오는 조각은
             // 5KB 남짓이라 조각마다 기다리면 초당 3MB 안팎으로 느려져(건너뛰기가 1초 넘게 걸림) 모아서 기다린다.
-            if (unflushed >= _flushEvery) {
+            if (pos == start + part.length || unflushed >= _flushEvery) {
               unflushed = 0;
               await res.flush();
             }
@@ -221,4 +248,11 @@ class StreamProxy {
     res.statusCode = up.statusCode;
     await res.close();
   }
+}
+
+class _FirstRequest {
+  _FirstRequest(this.client, this.response, this.timer);
+  final HttpClient client;
+  final Future<HttpClientResponse> response;
+  final Timer timer;
 }

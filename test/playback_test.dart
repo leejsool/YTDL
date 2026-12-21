@@ -9,6 +9,7 @@ import 'package:ytdl/models.dart';
 import 'package:ytdl/state/playback_library.dart';
 import 'package:ytdl/state/recommendations.dart';
 import 'package:ytdl/state/video_catalog.dart';
+import 'package:ytdl/util/preview_media.dart';
 import 'package:ytdl/util/video_metadata.dart';
 import 'package:ytdl/util/youtube_url.dart';
 import 'package:ytdl/widgets/playback_tile.dart';
@@ -48,6 +49,13 @@ class _Backend extends Backend {
   }
 
   final requests = <String>[];
+  int playbackRequests = 0;
+  Future<MediaInfo?> Function()? quick;
+  @override
+  Future<MediaInfo?> fetchPlaybackInfo(String url) async {
+    playbackRequests++;
+    return quick?.call();
+  }
   final downloads = <(String, MediaKind)>[];
   Completer<void>? gate;
 
@@ -107,6 +115,50 @@ class _Backend extends Backend {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('재생용 조회를 공유하되 다운로드·주소 갱신에는 전체 정보를 쓴다', () async {
+    final playable = MediaInfo(
+      id: first.id,
+      title: first.title,
+      uploader: first.uploader,
+      url: first.url,
+      durationSeconds: 120,
+      previewAudioUrl: 'audio',
+      videoStreams: const [VideoStream(url: 'video', height: 720, vcodec: 'avc1')],
+    );
+    final backend = _Backend()..quick = () async => playable;
+    final catalog = VideoCatalog(backend);
+    await catalog.prepare((_, _) {});
+    final both = await Future.wait([
+      catalog.play(first.url),
+      catalog.play('https://www.youtube.com/watch?v=${first.id}'),
+    ]);
+    expect(both, [playable, playable]);
+    expect(await catalog.play(first.url), same(playable));
+    expect(backend.playbackRequests, 1);
+    expect(backend.requests, isEmpty);
+    expect(catalog.cached(first.url), isNull);
+    final full = await catalog.fetch(first.url);
+    expect(await catalog.play(first.url), same(full));
+    await catalog.fetch(first.url, refresh: true);
+    expect(backend.requests, [first.url, first.url]);
+  });
+
+  test('재생용 조회 실패·스트림 누락 때 전체 조회로 복구한다', () async {
+    for (final load in <Future<MediaInfo?> Function()>[
+      () async => throw const FormatException(),
+      () async => first.preview,
+      () async => null,
+    ]) {
+      final backend = _Backend()..quick = load;
+      final catalog = VideoCatalog(backend);
+      await catalog.prepare((_, _) {});
+      final result = await catalog.play(first.url);
+      expect(result, same(catalog.cached(first.url)));
+      expect(backend.requests, [first.url]);
+      expect(backend.playbackRequests, 1);
+    }
+  });
 
   test('목록과 상세 조회의 게시 시각과 조회수를 보관하고 예전 즐겨찾기도 갱신한다', () async {
     final now = DateTime.utc(2026, 12, 20, 12);
@@ -518,6 +570,7 @@ void main() {
     await tester.pump();
     expect(find.text('닫기'), findsOneWidget);
     expect(backend.requests, [first.url]);
+    expect(backend.playbackRequests, 0);
     await tester.tap(find.text('닫기'));
     await tester.pump();
     backend.gate!.complete();

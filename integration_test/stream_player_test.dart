@@ -33,6 +33,10 @@ void main() {
   Player? player;
 
   setUp(() {
+    // 이전 테스트에서 열었던 재생 탭을 다음 테스트가 복원하지 않게 한다.
+    SharedPreferences.setMockInitialValues({
+      'lastUpdateCheck': DateTime.now().millisecondsSinceEpoch,
+    });
     player = null;
     StreamPlayer.debugOnPlayer = (p) {
       player = p;
@@ -204,6 +208,31 @@ void main() {
         '5분으로 건너뛰고 다시 재생까지 ${seeked}ms, 360p 로 바꾸고 다시 재생까지 ${switched}ms (위치 ${at.inSeconds}s -> ${p.state.position.inSeconds}s), '
         '새 주소 받기 ${StreamPlayer.debugRecoveries}번');
 
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('재생 탭에서 준비된 엔진으로 링크를 열고 영상과 소리가 나온다', (tester) async {
+    await tester.pumpWidget(YtdlApp(backend: createBackend()));
+    await waitFor(tester, () => find.text('재생').evaluate().isNotEmpty);
+    await tester.tap(find.text('재생').first);
+    await tester.pump();
+    await tester.enterText(find.byType(TextField).first, _url);
+    // 사용자가 링크를 입력하는 동안 엔진이 준비될 시간을 준다.
+    await tester.pump(const Duration(seconds: 6));
+    final watch = Stopwatch()..start();
+    await tester.tap(find.byTooltip('검색').first);
+    await waitFor(tester, () => player != null, what: '재생용 정보 조회');
+    final lookup = watch.elapsedMilliseconds;
+    await waitFor(tester, () => player!.state.playing &&
+        (player!.state.width ?? 0) > 0 &&
+        (player!.state.audioParams.sampleRate ?? 0) > 0 &&
+        player!.state.position > Duration.zero, what: '재생 탭 첫 영상·소리');
+    final first = watch.elapsedMilliseconds;
+    await waitFor(tester, () => player!.state.position > const Duration(seconds: 1));
+    // ignore: avoid_print
+    print('재생 탭: 조회 ${lookup}ms, 영상·소리 ${first}ms, 1초 통과 ${watch.elapsedMilliseconds}ms');
+    expect(player!.state.track.audio.uri, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 1));
   });

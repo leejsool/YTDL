@@ -141,6 +141,17 @@ class MainActivity : FlutterActivity() {
                 true
             }
 
+            // YoutubeDL.execute 는 표준 입력을 넘길 수 없어 대기 조회만 Dart 에서 실행한다.
+            // youtubedl-android 0.18.1 이 초기화한 경로를 쓰고, 없으면 기존 getInfo 로 돌아간다.
+            "infoPaths" -> async(result) {
+                ensureInit()
+                mapOf(
+                    "bin" to applicationInfo.nativeLibraryDir,
+                    "root" to File(noBackupFilesDir, YoutubeDL.baseName).absolutePath,
+                    "tmp" to cacheDir.absolutePath,
+                )
+            }
+
             "getInfo" -> async(result) {
                 ensureInit()
                 val req = YoutubeDLRequest(call.argument<String>("url")!!)

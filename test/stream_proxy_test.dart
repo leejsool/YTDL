@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -72,6 +73,53 @@ void main() {
   tearDownAll(() => upstream.close(force: true));
 
   String up(String query) => 'http://127.0.0.1:${upstream.port}/videoplayback?$query';
+
+  test('영상·소리 연결은 플레이어 요청 전 시작하며 같은 범위를 다시 받지 않는다', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final seen = <String>[];
+    final both = Completer<void>();
+    server.listen((req) async {
+      seen.add(req.uri.path);
+      if (seen.length == 2) both.complete();
+      await both.future;
+      req.response.contentLength = 3;
+      req.response.add([1, 2, 3]);
+      await req.response.close();
+    });
+    String start(String path) => proxy.register(
+      'http://127.0.0.1:${server.port}/$path',
+      preconnect: true,
+    );
+    final video = start('video');
+    final audio = start('audio');
+    await both.future.timeout(const Duration(seconds: 3));
+    expect((await _get(video, range: 'bytes=0-')).$3, [1, 2, 3]);
+    expect((await _get(audio)).$3, [1, 2, 3]);
+    expect(seen, unorderedEquals(['/video', '/audio']));
+  });
+
+  test('미리 연결한 뒤 다른 위치를 요청하거나 취소해도 정확한 범위를 보낸다', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((req) async {
+      final range = req.headers.value('range');
+      if (range == 'bytes=128-512') {
+        req.response.statusCode = 206;
+        req.response.headers.set('content-range', 'bytes 128-512/1024');
+        req.response.add(data.sublist(128, 513));
+      } else {
+        req.response.statusCode = 403;
+      }
+      await req.response.close();
+    });
+    for (final cancel in [false, true]) {
+      final url = proxy.register('http://127.0.0.1:${server.port}/seek', preconnect: true);
+      if (cancel) proxy.cancelPreconnect(url);
+      final result = await _get(url, range: 'bytes=128-512');
+      expect(result.$3, data.sublist(128, 513));
+    }
+  });
 
   test('유튜브가 중간에 끊어도 이어 받아 처음부터 끝까지 똑같이 보낸다', () async {
     ranges.clear();

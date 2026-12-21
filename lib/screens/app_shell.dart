@@ -28,7 +28,7 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   final RecentStore _recent = RecentStore();
   final RecentStore _videoRecent = RecentStore(key: 'recentVideo');
   final AppSettings _settings = AppSettings();
@@ -102,11 +102,24 @@ class _AppShellState extends State<AppShell> {
       }
       _restored = true;
     });
+    _syncStandby();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) => _syncStandby();
+
+  void _syncStandby() {
+    final state = WidgetsBinding.instance.lifecycleState;
+    final visible = state == null || state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive;
+    _catalog.setStandby(visible && (_index == _tabPlay || _index == _tabHome)
+        ? _index == _tabPlay : null);
   }
 
   void _selectTab(int index) {
     if (_index == index) return;
     setState(() => _index = index);
+    _syncStandby();
     _writes = _writes.then((_) async {
       try {
         await (await SharedPreferences.getInstance()).setInt(_tabKey, index);
@@ -122,6 +135,7 @@ class _AppShellState extends State<AppShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_restoreTab());
     _recent.load();
     _videoRecent.load();
@@ -132,6 +146,8 @@ class _AppShellState extends State<AppShell> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _catalog.setStandby(null);
     _edit.removeListener(_onEdit);
     _videoEdit.removeListener(_onVideoEdit);
     _edit.dispose();

@@ -59,6 +59,15 @@ void main() {
       );
       expect(warm.reusableJson, isNotNull);
       expect(warm.previewAudioUrl, isNotNull);
+      await backend.setInfoStandby(true, playback: true);
+      await Future<void>.delayed(const Duration(seconds: 6));
+      watch.reset();
+      final playback = await backend.fetchPlaybackInfo(url);
+      // ignore: avoid_print
+      print('같은 영상 준비 후 전체 조회 ${warmMs}ms / 재생용 조회 ${watch.elapsedMilliseconds}ms');
+      expect(playback?.id, cold.id);
+      expect(playback?.canPlay, isTrue);
+      expect(playback?.reusableJson, isNull);
     },
     skip: !Platform.isWindows || !const bool.fromEnvironment('LOOKUP_BENCH'),
     timeout: const Timeout(Duration(minutes: 2)),

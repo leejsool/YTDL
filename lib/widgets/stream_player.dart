@@ -103,6 +103,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
   /// 지금 mpv 에 준 (중계 서버) 주소. 유튜브가 이 주소를 거절하면 새 주소를 받는다.
   String? _videoUrl;
   String? _audioUrl;
+  VoidCallback? _cancelPreconnect;
 
   /// 영상과 소리를 순서대로 열며 현재 단계의 실패만 받는다.
   Completer<String>? _openFailed;
@@ -209,6 +210,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
   @override
   void dispose() {
     _disposed = true;
+    _cancelPreconnect?.call();
     unawaited(_playingSub?.cancel());
     if (Platform.isAndroid) PipHost.update(_video, active: false, playing: false);
     final failed = _openFailed;
@@ -327,6 +329,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
       _error = null;
     });
     String? failure;
+    VoidCallback? cancel;
     try {
       // 유튜브를 직접 읽지 않고 앱 안의 중계 서버를 거친다(끊김·속도 제한 대비, [StreamProxy]).
       final proxy = await StreamProxy.instance;
@@ -336,6 +339,13 @@ class _StreamPlayerState extends State<StreamPlayer> {
           _streamFailed('유튜브가 영상 주소를 받아 주지 않아요(주소 만료 등).', sound: url == _audioUrl);
         }
       });
+      // mpv 에는 순서대로 붙이지만 두 연결의 DNS·TLS·첫 응답은 동시에 준비한다.
+      final videoUrl = _videoUrl = proxy.register(stream.url, preconnect: true);
+      final firstAudio = proxy.register(audio, preconnect: true);
+      cancel = _cancelPreconnect = () {
+        proxy.cancelPreconnect(videoUrl);
+        proxy.cancelPreconnect(firstAudio);
+      };
       final native = _player.platform;
       if (native is NativePlayer) {
         // media_kit 은 받은 스트림을 디스크에도 쌓게 해 두는데(cache-on-disk), 미리 보기에는 메모리 버퍼(32MB)면 된다.
@@ -344,7 +354,6 @@ class _StreamPlayerState extends State<StreamPlayer> {
         // 하나라 1080p60 이면 300장 넘게 풀어야 하는데, 그 사이 장면은 버려도 되게 해서 20~30% 빨리 다시 재생한다.
         await native.setProperty('hr-seek-framedrop', 'yes');
       }
-      final videoUrl = _videoUrl = proxy.register(stream.url);
       if (_disposed || gen != _openGen) return;
       // 영상 파일이 열린 뒤에야 바깥 소리 트랙을 붙일 수 있다(mpv 의 audio-add).
       await _loadTrack(
@@ -354,7 +363,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
       final sources = [audio, info.alternateAudioUrl ?? audio];
       for (var attempt = 0; attempt < sources.length; attempt++) {
         if (_disposed || gen != _openGen) return;
-        final audioUrl = _audioUrl = proxy.register(sources[attempt]);
+        final audioUrl = _audioUrl = attempt == 0 ? firstAudio : proxy.register(sources[attempt]);
         try {
           await _loadTrack(
             () => _player.setAudioTrack(AudioTrack.uri(audioUrl, title: '소리')),
@@ -375,6 +384,9 @@ class _StreamPlayerState extends State<StreamPlayer> {
       failure = '영상을 여는 데 너무 오래 걸려요. 잠시 뒤 다시 시도해 주세요.';
     } catch (e) {
       failure = '재생하지 못했어요: ${e.toString().replaceFirst('Exception: ', '')}';
+    } finally {
+      cancel?.call();
+      if (gen == _openGen) _cancelPreconnect = null;
     }
     if (failure != null) {
       if (!_disposed && gen == _openGen) await _fail(failure, resumeAt: at);

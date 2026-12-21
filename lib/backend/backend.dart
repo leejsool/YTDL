@@ -10,6 +10,7 @@ import '../util/watch_info.dart';
 import '../util/youtube_search.dart';
 import 'audio_cache.dart';
 import 'gain_args.dart';
+import 'info_standby.dart';
 import 'search_cache.dart';
 import 'ytdlp_args.dart';
 import 'android_backend.dart';
@@ -41,8 +42,27 @@ abstract class Backend {
     }
   }
 
-  /// 주소 입력 화면이 열려 있는 동안 다음 조회를 미리 준비한다.
-  Future<void> setInfoStandby(bool enabled) async {}
+  InfoStandby? get standby => null;
+
+  Future<void> setInfoStandby(bool enabled, {bool playback = false}) async {
+    await standby?.configure(enabled ? playback : null);
+  }
+
+  /// 재생에만 쓰는 빠른 조회. 사용할 수 없으면 카탈로그에서 전체 조회로 복구한다.
+  Future<MediaInfo?> fetchPlaybackInfo(String url) => withEngine(() async {
+    final id = youtubeVideoId(url);
+    if (id == null) return null;
+    final result = await standby?.run('https://www.youtube.com/watch?v=$id', playback: true);
+    if (result == null || result.exitCode != 0) return null;
+    try {
+      final json = await decodeJsonOffThread(result.stdout as String);
+      if (json['id'] != id || json['is_live'] == true) return null;
+      return MediaInfo.fromJson(json, url);
+    } on TypeError {
+      // 엔진 버전에 따라 재생 전용 응답의 필드 형식이 다를 수 있다.
+      return null;
+    }
+  });
 
   // ---------------------------------------------------------------- 엔진 업데이트와 작업이 겹치지 않게
   int _engineBusy = 0;
