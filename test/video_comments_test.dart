@@ -56,12 +56,113 @@ void main() {
     final page = parseWatchDetails(html);
     expect(page.icon, 'https://yt3.ggpht.com/picture');
     expect(page.comments, cursor);
-    expect(
-      parseWatchDetails(html.replaceAll('comments-section', 'disabled'))
-          .comments,
-      isNull,
+    expect(page.commentState, CommentState.open);
+    final none = parseWatchDetails(
+      html.replaceAll('comments-section', 'disabled'),
     );
+    expect(none.comments, isNull);
+    expect(none.commentState, CommentState.unsupported);
   });
+
+  test('댓글을 끈 영상은 사용 중지로 구분한다', () {
+    final json = jsonEncode({
+      'contents': {
+        'twoColumnWatchNextResults': {
+          'results': {
+            'results': {
+              'contents': [
+                {
+                  'itemSectionRenderer': {
+                    'sectionIdentifier': 'comment-item-section',
+                    'contents': [
+                      {
+                        'messageRenderer': {
+                          'text': {
+                            'runs': [
+                              {'text': '댓글이 사용 중지되었습니다. '},
+                            ],
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    final page = parseWatchDetails('var ytInitialData = $json;</script>');
+    expect(page.comments, isNull);
+    expect(page.commentState, CommentState.disabled);
+  });
+
+  test('댓글 0개는 빈 목록이고, 개수가 있는데 본문이 없으면 실패다', () {
+    // 댓글이 0개인 영상의 실제 응답: 머리글만 있고 본문 쪽에는 continuationItems 가 없다.
+    String body(String count) => jsonEncode({
+      'onResponseReceivedEndpoints': [
+        {
+          'reloadContinuationItemsCommand': {
+            'targetId': 'comments-section',
+            'slot': 'RELOAD_CONTINUATION_SLOT_HEADER',
+            'continuationItems': [
+              {
+                'commentsHeaderRenderer': {
+                  'countText': {
+                    'runs': [
+                      {'text': '댓글 '},
+                      {'text': count},
+                      {'text': '개'},
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        },
+        {
+          'reloadContinuationItemsCommand': {
+            'targetId': 'comments-section',
+            'slot': 'RELOAD_CONTINUATION_SLOT_BODY',
+          },
+        },
+      ],
+    });
+    final page = parseComments(body('0'), cursor);
+    expect(page.items, isEmpty);
+    expect(page.next, isNull);
+    for (final count in ['10', '5,284']) {
+      expect(() => parseComments(body(count), cursor), throwsFormatException);
+    }
+  });
+
+  for (final (state, message) in [
+    (CommentState.open, '아직 댓글이 없어요.'),
+    (CommentState.disabled, '댓글이 사용 중지된 영상이에요.'),
+    (CommentState.unsupported, '댓글을 제공하지 않는 영상이에요.'),
+  ]) {
+    testWidgets('댓글이 없는 까닭을 알려 준다: $message', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CustomScrollView(
+              slivers: [
+                VideoComments(
+                  videoId: 'test',
+                  load: (_, _) async =>
+                      (items: <VideoComment>[], next: null, state: state),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(message), findsOneWidget);
+      expect(find.textContaining('다시 시도'), findsNothing);
+    });
+  }
 
   test('댓글을 화면 순서대로 연결하고 답글용 토큰은 건너뛴다', () {
     for (final action in [
@@ -140,6 +241,7 @@ void main() {
                       ),
                   ],
                   next: null,
+                  state: CommentState.open,
                 ),
               ),
             ],
@@ -170,10 +272,18 @@ void main() {
               load: (video, token) async {
                 if (++calls == 1) throw const FormatException();
                 if (video == 'other') {
-                  return (items: <VideoComment>[], next: null);
+                  return (
+                    items: <VideoComment>[],
+                    next: null,
+                    state: CommentState.open,
+                  );
                 }
                 if (token == null) {
-                  return (items: [comment('첫 댓글')], next: cursor);
+                  return (
+                    items: [comment('첫 댓글')],
+                    next: cursor,
+                    state: CommentState.open,
+                  );
                 }
                 return pending.future;
               },
@@ -199,9 +309,13 @@ void main() {
     await tester.pump();
     expect(calls, 3);
     await tester.pumpWidget(screen('other'));
-    pending.complete((items: [comment('이전 영상')], next: null));
+    pending.complete((
+      items: [comment('이전 영상')],
+      next: null,
+      state: CommentState.open,
+    ));
     await tester.pumpAndSettle();
     expect(find.text('이전 영상'), findsNothing);
-    expect(find.textContaining('공개 댓글이 없거나'), findsOneWidget);
+    expect(find.text('아직 댓글이 없어요.'), findsOneWidget);
   });
 }

@@ -8,9 +8,22 @@ import 'youtube_search.dart';
 import 'youtube_url.dart';
 
 typedef CommentCursor = InnertubeCursor;
+
+/// 댓글을 읽을 수 있는지. 불러오기 실패와 구분하려고 따로 둔다.
+enum CommentState {
+  open,
+
+  /// 채널이 댓글을 껐다.
+  disabled,
+
+  /// 시청 페이지에 댓글 영역이 아예 없다(실시간 방송 등).
+  unsupported,
+}
+
 typedef WatchDetails = ({
   String? icon,
   CommentCursor? comments,
+  CommentState commentState,
   List<PlaylistEntry> related,
 });
 typedef VideoComment = ({
@@ -20,7 +33,11 @@ typedef VideoComment = ({
   String time,
   String? avatar,
 });
-typedef CommentPage = ({List<VideoComment> items, CommentCursor? next});
+typedef CommentPage = ({
+  List<VideoComment> items,
+  CommentCursor? next,
+  CommentState state,
+});
 
 Future<String> _request(Uri uri, [CommentCursor? cursor]) => youtubeText(
   uri,
@@ -68,6 +85,7 @@ WatchDetails parseWatchDetails(String html) {
   if (contents is! List) throw const FormatException();
   String? icon;
   CommentCursor? cursor;
+  var state = CommentState.unsupported;
   for (final row in contents.whereType<Map>()) {
     final owner =
         row['videoSecondaryInfoRenderer']?['owner']?['videoOwnerRenderer'];
@@ -77,7 +95,10 @@ WatchDetails parseWatchDetails(String html) {
         section?['sectionIdentifier'] != 'comment-item-section') {
       continue;
     }
+    state = CommentState.open;
     for (final item in (section['contents'] as List).whereType<Map>()) {
+      // 댓글을 끈 영상은 시작점 대신 "댓글이 사용 중지되었습니다" 안내가 온다.
+      if (item['messageRenderer'] != null) state = CommentState.disabled;
       final token = _token(item);
       if (token == null) continue;
       final version = innertubeClientVersion(html);
@@ -89,6 +110,7 @@ WatchDetails parseWatchDetails(String html) {
   return (
     icon: icon,
     comments: cursor,
+    commentState: cursor == null ? state : CommentState.open,
     related: parseRelatedVideos(
       watch?['secondaryResults']?['secondaryResults']?['results'],
     ),
@@ -96,10 +118,21 @@ WatchDetails parseWatchDetails(String html) {
 }
 
 Future<CommentPage> fetchComments(String id, CommentCursor? cursor) async {
-  final page = cursor ?? (await watchDetails(id)).comments;
-  if (page == null) return (items: <VideoComment>[], next: null);
-  final json = await _request(innertubeUri('next'), page);
-  return Isolate.run(() => parseComments(json, page));
+  var page = cursor;
+  if (page == null) {
+    final details = await watchDetails(id);
+    page = details.comments;
+    if (page == null) {
+      // 댓글 영역은 있는데 시작점을 못 찾았으면 없는 것이 아니라 읽지 못한 것이다.
+      if (details.commentState == CommentState.open) {
+        throw const FormatException('댓글 시작점 없음');
+      }
+      return (items: <VideoComment>[], next: null, state: details.commentState);
+    }
+  }
+  final start = page;
+  final json = await _request(innertubeUri('next'), start);
+  return Isolate.run(() => parseComments(json, start));
 }
 
 // 댓글 순서와 본문은 응답의 서로 다른 곳에 있다. 추천·답글의 다음 페이지는 따르지 않는다.
@@ -135,6 +168,10 @@ CommentPage parseComments(String body, CommentCursor cursor) {
     if (rows.isEmpty) recognized = true;
     for (final item in rows.whereType<Map>()) {
       if (item['messageRenderer'] != null) recognized = true;
+      // 댓글이 0개면 본문 목록 없이 "댓글 0개" 머리글만 온다.
+      if (_isZero(item['commentsHeaderRenderer']?['countText'])) {
+        recognized = true;
+      }
       final token = _token(item);
       if (token != null && token != cursor.token) {
         next = (version: cursor.version, token: token);
@@ -158,5 +195,15 @@ CommentPage parseComments(String body, CommentCursor cursor) {
     }
   }
   if (!recognized && items.isEmpty) throw const FormatException();
-  return (items: items, next: next);
+  return (items: items, next: next, state: CommentState.open);
+}
+
+/// "댓글 0개" 처럼 숫자가 0 뿐인 글자인지.
+bool _isZero(Object? countText) {
+  if (countText is! Map) return false;
+  final runs = countText['runs'];
+  final text = runs is List
+      ? runs.whereType<Map>().map((run) => run['text']).join()
+      : '${countText['simpleText']}';
+  return RegExp(r'\d[\d.,]*').firstMatch(text)?.group(0) == '0';
 }

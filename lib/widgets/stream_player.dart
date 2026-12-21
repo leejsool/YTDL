@@ -10,6 +10,7 @@ import '../models.dart';
 import '../util/preview_media.dart';
 import '../util/stream_proxy.dart';
 import 'pip_host.dart';
+import 'touch_video_controls.dart';
 
 /// 유튜브 영상을 받지 않고 앱 안에서 바로 보여 주는 플레이어.
 ///
@@ -499,7 +500,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
                     Video(
                       key: _videoKey,
                       controller: _video,
-                      controls: AdaptiveVideoControls,
+                      controls: videoControls,
                     ),
                   ),
                 ),

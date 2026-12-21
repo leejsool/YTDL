@@ -23,6 +23,7 @@ class _VideoCommentsState extends State<VideoComments> {
   final _comments = <VideoComment>[];
   final _ids = <String>{};
   CommentCursor? _next;
+  CommentState _state = CommentState.open;
   bool _loading = false;
   bool _failed = false;
   bool _expanded = true;
@@ -45,6 +46,7 @@ class _VideoCommentsState extends State<VideoComments> {
       if (!mounted) return;
       _comments.addAll(page.items.where((item) => _ids.add(item.id)));
       _next = page.next;
+      _state = page.state;
     } catch (_) {
       _failed = true;
     } finally {
@@ -143,7 +145,11 @@ class _VideoCommentsState extends State<VideoComments> {
           : _next != null
           ? TextButton(onPressed: _load, child: const Text('댓글 더 보기'))
           : _comments.isEmpty
-          ? const Text('공개 댓글이 없거나 댓글이 사용 중지된 영상이에요.')
+          ? Text(switch (_state) {
+              CommentState.open => '아직 댓글이 없어요.',
+              CommentState.disabled => '댓글이 사용 중지된 영상이에요.',
+              CommentState.unsupported => '댓글을 제공하지 않는 영상이에요.',
+            })
           : const SizedBox.shrink(),
     ),
   );
