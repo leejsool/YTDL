@@ -51,7 +51,7 @@
     변환 단계를 건너뛰어 `--postprocessor-args` 의 `-af` 가 조용히 무시되기 때문(직접 확인함).
   - 파일 이름에 `(vol +6dB)` / `(vol auto)` 가 붙는다(`... (vol +6dB) (cut 0m05s-0m12s).mp3`). 편집 탭에서 구간을 안 자르고 음량만 바꿔 저장도 가능.
   - 편집 탭 미리듣기는 파일 그대로의 소리다(플레이어 볼륨은 100%가 한계라 키운 소리를 미리 들을 수 없음). 저장한 새 파일을 열어 확인한다.
-- 아래쪽 탭이 네 개: **다운로드** / **음원 편집** / **영상 편집** / **옵션**
+- 아래쪽 탭이 여섯 개: **재생** / **다운로드** / **대기열** / **음원 편집** / **영상 편집** / **옵션**(`lib/screens/app_shell.dart`)
 - **영상 편집 탭**(`lib/screens/video_edit_page.dart`, `lib/widgets/video_editor.dart`): 영상을 보면서 구간을 골라 새 파일로 저장. 저장 방식은 `빠르게`(복사, 무손실, 시작이 키프레임 단위)와 `정확하게`(다시 인코딩, 항상 mp4). 영상을 받으면 다운로드 탭에 "영상 편집하기" 버튼이 생긴다. 재생은 `video_player`(Windows 는 `video_player_win`).
 - **옵션 탭**(`lib/screens/options_page.dart`, `lib/state/settings.dart`): 저장 폴더(Windows 는 폴더 선택, Android 는 Music/Movies 안의 폴더 이름), 기본 음원 형식, 기본 영상 화질, 영상 자르기 기본 저장 방식(빠르게/정확하게), 자동 음량 수준.
 - **구간 미리보기**(다운로드 탭): 소리 전체를 한 번 받아 두고(조회 때 알아 둔 주소를 10MB 씩 나눠 받음. 한 줄로 읽으면 유튜브가 속도를 실시간으로 묶는다) 구간 자르기·음량 입히기는 기기 안에서 wav 로 한다(`lib/util/preview_renderer.dart`).
@@ -71,11 +71,14 @@
 
 | 위치 | 역할 |
 |---|---|
-| `lib/screens`, `lib/widgets` | 공통 UI (검색·링크 조회 → 음원/영상 선택 → 구간 선택 → 다운로드) |
+| `lib/screens`, `lib/widgets` | 공통 UI. 다운로드 탭(`home_page.dart`: 검색·링크 조회 → 음원/영상 선택 → 구간 선택 → 다운로드), 재생 탭(`playback_page.dart`), 대기열·편집·옵션 탭 |
+| `lib/state` | 화면이 함께 쓰는 상태(`ChangeNotifier`): 설정, 다운로드 대기열, 재생 보관함(즐겨찾기·재생목록·구독·최근 재생), 추천, 영상 정보 캐시 |
+| `lib/util` | 유튜브 공개 페이지 요청·파싱(`youtube_search.dart`, `youtube_comments.dart`, `watch_info.dart`), 재생 중계 서버(`stream_proxy.dart`), 미리듣기·용량 계산 등 |
 | `lib/backend/ytdlp_args.dart` | 두 플랫폼이 똑같이 쓰는 yt-dlp 인자 생성 + 진행률 해석 |
 | `lib/backend/desktop_backend.dart` | Windows: `%LOCALAPPDATA%\YTDL\bin` 의 yt-dlp / ffmpeg / deno 를 직접 실행. 첫 실행 때 자동으로 내려받고 하루 한 번 yt-dlp 업데이트 |
 | `lib/backend/android_backend.dart` + `android/.../MainActivity.kt` | Android: youtubedl-android(yt-dlp+python+ffmpeg 내장)를 플랫폼 채널로 호출. 결과는 MediaStore 로 `Music/YTDL`, `Movies/YTDL` 에 저장(권한 불필요). 이미 받은 파일을 다시 자를 때는 내장 `libffmpeg.so` 를 직접 실행(`LD_LIBRARY_PATH` 에 `ffmpeg/usr/lib`, `python/usr/lib`, 앱 네이티브 폴더 지정) |
-| `test/` | 단위 테스트(예상 용량은 실제 yt-dlp 응답 `test/fixtures` 와 대조, 이름·시간 변환) |
+| `test/` | 단위·위젯 테스트(네트워크 불필요. 예상 용량은 실제 yt-dlp 응답 `test/fixtures` 와 대조, 화면 흐름은 가짜 백엔드로 확인) |
+| `integration_test/` | 실제 유튜브·실제 앱 창으로 확인하는 테스트(네트워크 필요, `-d windows`) |
 | `tool/engine_check.dart` | 앱이 쓰는 인자로 실제 다운로드·자르기를 검증하는 스크립트 |
 
 ## 빌드

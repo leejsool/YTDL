@@ -1,0 +1,59 @@
+# YTDL 개발 메모
+
+유튜브 음원·영상 다운로더 + 재생기. Flutter 하나로 Windows 와 Android 를 같이 만든다.
+기능 설명과 설계 이유(중계 서버, mpv 설정, 음량 처리 등)는 [README.md](README.md) 에 있다. 여기에는 개발할 때 필요한 것만 적는다.
+
+## 빌드·테스트 전에
+
+이 PC 는 사용자 폴더 이름이 한글이라, Flutter·Gradle 명령 전에 **같은 셸에서** 아래를 먼저 실행한다.
+
+```powershell
+. C:\myapp\tools\dev-env.ps1
+```
+
+## 자주 쓰는 명령
+
+| 목적 | 명령 | 비고 |
+|---|---|---|
+| 정적 분석 | `flutter analyze` | 경고 0 을 유지한다. `android/`, `windows/`, `build/` 는 제외 |
+| 단위·위젯 테스트 | `flutter test` | 약 1분. 네트워크 불필요(가짜 백엔드·픽스처 사용) |
+| 통합 테스트(Windows) | `flutter test integration_test/<파일> -d windows` | 실제 유튜브와 네트워크가 필요하다 |
+| Android APK | `.\build_android.ps1` / `.\build_android.ps1 -Release` | 릴리스는 arm64 전용 |
+| Windows 설치 파일 | `.\tool\build_installer.ps1` | 버전은 `pubspec.yaml` 의 `version:` 에서 읽는다 |
+
+측정용 테스트(`test/lookup_latency_test.dart`, `test/search_latency_test.dart`)는 평소에는 건너뛴다.
+`--dart-define=LOOKUP_BENCH=true` 또는 `SEARCH_BENCH=true` 를 줘야 실행된다.
+
+## 함정
+
+- `flutter test integration_test ... -d windows` 는 `build\windows\...\Debug\ytdl.exe` 를 테스트용 exe 로 **덮어쓴다**.
+  그 exe 는 직접 실행해도 창이 뜨지 않는다. 앱을 직접 띄우려면 `flutter build windows` 또는 `flutter run -d windows` 로 다시 빌드한다.
+- `integration_test/windows_flow_test.dart` 는 3번에 1번꼴로 실패한다(원인 미확인). 한 번 실패했다고 바로 회귀로 판단하지 않는다.
+- libmpv 는 빌드할 때 GitHub 에서 받는다. Gradle 이 시간 초과로 실패하면 README 의 "앱에서 바로 보기" 항목대로 `curl -L` 로 미리 받아 둔다.
+- Android 쪽 음량 처리(`loudnorm`/`alimiter`, Kotlin + 내장 ffmpeg)는 실기기에서 아직 확인하지 못했다.
+
+## 코드 위치
+
+| 위치 | 내용 |
+|---|---|
+| `lib/screens/app_shell.dart` | 아래 탭 6개(재생·다운로드·대기열·음원 편집·영상 편집·옵션)와 화면 간 연결 |
+| `lib/screens/` | 탭별 화면. `home_page.dart` 가 다운로드 탭, `playback_page.dart` 가 재생 탭 |
+| `lib/state/` | `ChangeNotifier` 상태: 설정, 대기열, 재생 보관함(즐겨찾기·재생목록·구독·최근 재생), 추천, 영상 정보 캐시 |
+| `lib/backend/` | `Backend` 추상 클래스와 플랫폼별 구현. yt-dlp·ffmpeg 인자는 `*_args.dart` 에서 두 플랫폼이 공유 |
+| `lib/util/youtube_*.dart`, `watch_info.dart` | 유튜브 공개 페이지(검색·시청·댓글) 요청과 파싱 |
+| `lib/util/stream_proxy.dart` | mpv 가 거치는 127.0.0.1 중계 서버 |
+| `android/app/src/main/kotlin/.../MainActivity.kt` | Android 플랫폼 채널(youtubedl-android, MediaStore, PiP) |
+| `tool/` | 설치 파일 빌드, 아이콘 생성, 엔진 검증 스크립트 |
+
+## 규칙
+
+- 주석, 커밋 메시지, 화면 문구는 한국어로 쓴다. 릴리스 커밋 제목은 `YTDL 1.0.x: 요약` 형식이다.
+- 기능을 추가하거나 동작을 바꾸면 README 의 "주요 기능" 도 같이 고친다.
+- 유튜브 응답 파싱을 고치면 `test/` 에 실제 응답 형태의 테스트를 함께 추가한다.
+
+## 릴리스
+
+1. `pubspec.yaml` 의 `version:` 을 올린다. Android versionCode 는 `2000+빌드번호` 규칙이므로 `+` 뒤 빌드 번호도 꼭 올린다.
+2. `v1.0.x` 태그를 푸시하면 GitHub Actions(`windows-build.yml`)가 테스트를 돌리고 Windows 설치 파일을 만든다.
+3. GitHub 릴리스에 `YTDL-<버전>-android-arm64.apk`, `YTDL-<버전>-windows-setup.exe`, `YTDL-<버전>-windows-x64.zip` 을 올린다.
+4. 이어서 `gh workflow run releases.yml -R leejsool/DShub` 로 DShub 에 반영한다.
