@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../backend/backend.dart';
 import '../models.dart';
 
@@ -25,7 +27,8 @@ class PreviewRenderer {
     try {
       return await _backend.previewGain(await segment, gain, ext: 'wav');
     } catch (_) {
-      _segments.remove(key);
+      // 맵에서 빼기만 한다(실패한 조각은 다음에 다시 만든다).
+      unawaited(_segments.remove(key));
       rethrow;
     }
   }

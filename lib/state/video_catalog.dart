@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../backend/backend.dart';
 import '../models.dart';
 import '../util/oembed.dart';
@@ -41,7 +43,8 @@ class VideoCatalog {
       if (_cache.length >= 20) _cache.remove(_cache.keys.first);
       return _cache[key] = info;
     } finally {
-      _pending.remove(key);
+      // 맵에서 빼기만 한다. 이 Future 는 부른 쪽이 기다린다.
+      unawaited(_pending.remove(key));
     }
   }
 }

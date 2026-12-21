@@ -25,7 +25,8 @@ class ChannelAvatar extends StatelessWidget {
     _pending.add(request);
     try {
       final url = await request;
-      if (url == null) _icons.remove(key);
+      // 맵에서 빼기만 한다(아이콘이 없으면 다음에 다시 찾는다).
+      if (url == null) unawaited(_icons.remove(key));
       return url;
     } finally {
       _pending.remove(request);

@@ -671,8 +671,9 @@ class HomePageState extends State<HomePage> {
           );
         }
       });
-      if (_saved != null) widget.recent.add(_saved!);
-      if (_savedVideo != null) widget.videoRecent.add(_savedVideo!);
+      // 목록은 바로 바뀌고 저장(SharedPreferences)은 뒤에서 한다. 저장 실패는 add 안에서 삼킨다.
+      if (_saved != null) unawaited(widget.recent.add(_saved!));
+      if (_savedVideo != null) unawaited(widget.videoRecent.add(_savedVideo!));
     } on CancelledException {
       if (mounted) setState(() => _dlError = '취소했습니다.');
     } catch (e) {

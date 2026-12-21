@@ -86,10 +86,11 @@ class AudioCache {
         // 받아 둔 뒤 파일이 지워졌으면(임시 폴더 정리 등) 한 번 다시 받는다.
         if (attempt > 0 || File(path).existsSync()) return path;
       } catch (_) {
-        if (identical(_full[key], pending)) _full.remove(key);
+        // 맵에서 빼기만 한다. 이 Future 는 위에서 이미 기다렸다.
+        if (identical(_full[key], pending)) unawaited(_full.remove(key));
         rethrow;
       }
-      if (identical(_full[key], pending)) _full.remove(key);
+      if (identical(_full[key], pending)) unawaited(_full.remove(key));
     }
   }
 

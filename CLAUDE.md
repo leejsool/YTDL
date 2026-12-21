@@ -21,6 +21,8 @@
 | Android APK | `.\build_android.ps1` / `.\build_android.ps1 -Release` | 릴리스는 arm64 전용 |
 | Windows 설치 파일 | `.\tool\build_installer.ps1` | 버전은 `pubspec.yaml` 의 `version:` 에서 읽는다 |
 
+main 에 push 하거나 PR 을 열면 GitHub Actions(`ci.yml`, ubuntu)가 `flutter analyze` 와 `flutter test` 를 돌린다. 커밋 전에 둘 다 로컬에서 통과시켜 둔다.
+
 측정용 테스트(`test/lookup_latency_test.dart`, `test/search_latency_test.dart`)는 평소에는 건너뛴다.
 `--dart-define=LOOKUP_BENCH=true` 또는 `SEARCH_BENCH=true` 를 줘야 실행된다.
 

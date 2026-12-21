@@ -1,0 +1,31 @@
+# push·PR 때마다 도는 가벼운 검사: 정적 분석과 단위·위젯 테스트.
+# Windows 설치 파일 빌드는 windows-build.yml(태그 때)이 따로 맡는다.
+# ubuntu 러너를 쓴다: Windows 에서만 되는 테스트(엔진 준비, ffmpeg 측정, 지연 측정)는
+# Platform.isWindows 나 ffmpeg 유무로 skip 처리돼 있고, 나머지는 네트워크 없이 돈다.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.47.7
+          cache: true
+
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
