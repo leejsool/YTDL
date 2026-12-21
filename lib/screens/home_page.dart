@@ -13,19 +13,16 @@ import '../state/app_state.dart';
 import '../state/download_queue.dart';
 import '../state/settings.dart';
 import '../state/video_catalog.dart';
-import '../util/size_estimate.dart';
-import '../util/time_format.dart';
 import '../util/youtube_url.dart';
-import '../widgets/edit_media_icon.dart';
-import '../widgets/gain_selector.dart';
-import '../widgets/loading_stripes.dart';
-import '../widgets/playlist_panel.dart';
-import '../widgets/range_preview.dart';
-import '../widgets/search_results_panel.dart';
-import '../widgets/sliding_choice.dart';
-import '../widgets/trim_selector.dart';
 import '../widgets/pill_button.dart';
-import '../widgets/video_metadata.dart';
+import '../widgets/playlist_panel.dart';
+import '../widgets/search_results_panel.dart';
+import 'download/download_footer.dart';
+import 'download/download_options_card.dart';
+import 'download/download_placeholders.dart';
+import 'download/download_selection.dart';
+import 'download/media_info_card.dart';
+import 'download/search_input_row.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({
@@ -52,7 +49,8 @@ class HomePage extends StatefulWidget {
     PlaylistEntry, {
     SearchResults? results,
     PlaylistInfo? playlist,
-  }) onPlay;
+  })
+  onPlay;
   final ValueChanged<PlaylistEntry>? onChannel;
 
   /// 대기열에 담으면 여기서 순서대로 받는다.
@@ -117,24 +115,20 @@ class HomePageState extends State<HomePage> {
   bool get _loadingVideo => _info == null && _fetching && !_fetchingList;
 
   /// 화면에 검색 결과 목록이 보이는 상태인가. 결과에서 영상을 열면 목록은 잠시 숨는다.
-  bool get _showResults =>
-      _search != null && _info == null && !_loadingVideo;
+  bool get _showResults => _search != null && _info == null && !_loadingVideo;
 
   /// 검색 결과에서 연 영상을 보고 있어서 목록으로 돌아갈 수 있는가.
   bool get _canGoBack => _search != null && !_showResults && !_downloading;
 
-  // 옵션
-  MediaKind _kind = MediaKind.audio;
-  late String _audioFormat = widget.settings.audioFormat;
-  AudioGain _gain = const AudioGain.none();
-  late int? _maxHeight = widget.settings.maxHeight;
+  // 옵션(형식·화질·구간·음량)
+  late DownloadSelection _sel = DownloadSelection(
+    audioFormat: widget.settings.audioFormat,
+    maxHeight: widget.settings.maxHeight,
+  );
 
   /// 마지막으로 반영한 옵션 탭의 기본값. 다른 설정(영화관 모드 등)이 바뀔 때는 지금 고른 형식을 건드리지 않는다.
   late String _defaultAudio = widget.settings.audioFormat;
   late int? _defaultHeight = widget.settings.maxHeight;
-  bool _trimOn = false;
-  int _trimStart = 0;
-  int _trimEnd = 0;
 
   // 다운로드
   bool _downloading = false;
@@ -174,8 +168,9 @@ class HomePageState extends State<HomePage> {
     if (!mounted || _downloading) return;
     if (s.audioFormat == _defaultAudio && s.maxHeight == _defaultHeight) return;
     setState(() {
-      _audioFormat = _defaultAudio = s.audioFormat;
-      _maxHeight = _defaultHeight = s.maxHeight;
+      _sel = _sel.copyWith(audioFormat: s.audioFormat, maxHeight: s.maxHeight);
+      _defaultAudio = s.audioFormat;
+      _defaultHeight = s.maxHeight;
     });
   }
 
@@ -311,15 +306,23 @@ class HomePageState extends State<HomePage> {
   /// 재생 탭에서 고른 영상의 저장 옵션을 연다. 진행 중인 다운로드는 건드리지 않는다.
   bool openDownload(PlaylistEntry video) {
     if (_downloading || _setupError != null) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(_downloading ? '현재 다운로드가 끝난 뒤 다시 보내 주세요.' : '다운로드 탭에서 엔진 준비를 다시 시도해 주세요.'),
-      ));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _downloading
+                ? '현재 다운로드가 끝난 뒤 다시 보내 주세요.'
+                : '다운로드 탭에서 엔진 준비를 다시 시도해 주세요.',
+          ),
+        ),
+      );
       return false;
     }
     _urlCtl.text = video.url;
     _search = null;
-    _kind = MediaKind.video;
-    if (_info != null && VideoCatalog.keyOf(_info!.url) == VideoCatalog.keyOf(video.url) && _info!.isFresh) {
+    _sel = _sel.copyWith(kind: MediaKind.video);
+    if (_info != null &&
+        VideoCatalog.keyOf(_info!.url) == VideoCatalog.keyOf(video.url) &&
+        _info!.isFresh) {
       setState(() => _info = widget.catalog.cached(video.url) ?? _info);
     } else {
       unawaited(_fetchVideo(video.url, ++_fetchGen, quick: video.preview));
@@ -344,10 +347,12 @@ class HomePageState extends State<HomePage> {
         _fetching = false;
         _quick = null;
         _info = cached;
-        _trimStart = 0;
-        _trimEnd = cached.durationSeconds;
-        _trimOn = false;
-        _gain = const AudioGain.none();
+        _sel = _sel.copyWith(
+          trimOn: false,
+          trimStart: 0,
+          trimEnd: cached.durationSeconds,
+          gain: const AudioGain.none(),
+        );
       });
       _prefetchAudio(cached);
       return;
@@ -358,9 +363,11 @@ class HomePageState extends State<HomePage> {
       _fetching = true;
       _fetchingList = false;
       _fetchUrl = url;
-      _trimOn = false;
-      _trimStart = 0;
-      _trimEnd = quick?.durationSeconds ?? 0;
+      _sel = _sel.copyWith(
+        trimOn: false,
+        trimStart: 0,
+        trimEnd: quick?.durationSeconds ?? 0,
+      );
       _fetchError = null;
       _quick = quick ?? quickInfoFromId(url); // 썸네일은 영상 ID 만으로 바로 띄운다
       _info = null;
@@ -376,7 +383,7 @@ class HomePageState extends State<HomePage> {
         if ((_quick?.durationSeconds ?? 0) > 0) return;
         setState(() {
           _quick = q;
-          _trimEnd = q.durationSeconds;
+          _sel = _sel.copyWith(trimEnd: q.durationSeconds);
         });
       });
     }
@@ -391,19 +398,26 @@ class HomePageState extends State<HomePage> {
         // 먼저 지정한 구간을 유지하되 최종 길이가 다르면 범위 안으로 보정한다.
         final total = info.durationSeconds;
         final provisional = _quick?.durationSeconds ?? 0;
-        if (_trimOn && provisional > 1 && total > 1) {
-          _trimStart = _trimStart.clamp(0, total - 1);
-          _trimEnd = _trimEnd == provisional
-              ? total
-              : _trimEnd.clamp(_trimStart + 1, total);
+        final sel = _sel;
+        if (sel.trimOn && provisional > 1 && total > 1) {
+          final start = sel.trimStart.clamp(0, total - 1);
+          _sel = sel.copyWith(
+            trimStart: start,
+            trimEnd: sel.trimEnd == provisional
+                ? total
+                : sel.trimEnd.clamp(start + 1, total),
+            gain: const AudioGain.none(),
+          );
         } else {
-          _trimStart = 0;
-          _trimEnd = total;
-          if (total <= 1) _trimOn = false;
+          _sel = sel.copyWith(
+            trimStart: 0,
+            trimEnd: total,
+            trimOn: total <= 1 ? false : null,
+            gain: const AudioGain.none(),
+          );
         }
         _quick = null;
         _info = info;
-        _gain = const AudioGain.none();
       });
       _prefetchAudio(info);
     } catch (e) {
@@ -425,7 +439,7 @@ class HomePageState extends State<HomePage> {
     final limit = Platform.isAndroid ? 1800 : 7200;
     if (info.durationSeconds <= 0 || info.durationSeconds > limit) return;
     unawaited(
-      _preview.prefetch(info.url, audioUrl: info.audioUrlFor(_audioFormat)),
+      _preview.prefetch(info.url, audioUrl: info.audioUrlFor(_sel.audioFormat)),
     );
   }
 
@@ -512,9 +526,8 @@ class HomePageState extends State<HomePage> {
       }
     } catch (e) {
       if (mounted && identical(_search, s)) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('더 불러오지 못했어요: ${_msg(e)}')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('더 불러오지 못했어요: ${_msg(e)}')));
       }
     } finally {
       if (mounted && identical(_loadingMoreFor, s)) {
@@ -528,13 +541,7 @@ class HomePageState extends State<HomePage> {
     if (!_ready || _downloading) return;
     _resultsOffset = _scroll.hasClients ? _scroll.offset : 0;
     FocusManager.instance.primaryFocus?.unfocus();
-    unawaited(
-      _fetchVideo(
-        e.url,
-        ++_fetchGen,
-        quick: e.preview,
-      ),
-    );
+    unawaited(_fetchVideo(e.url, ++_fetchGen, quick: e.preview));
     _jumpTo(0);
   }
 
@@ -590,9 +597,7 @@ class HomePageState extends State<HomePage> {
           // 버튼이 달린 안내는 기본으로 안 사라지므로 직접 정한다.
           persist: false,
           duration: const Duration(seconds: 5),
-          content: Text(
-            '대기열에 $count개를 담았어요 (남은 ${widget.queue.activeCount}개)',
-          ),
+          content: Text('대기열에 $count개를 담았어요 (남은 ${widget.queue.activeCount}개)'),
           action: widget.onOpenQueue == null
               ? null
               : SnackBarAction(label: '대기열 보기', onPressed: _openQueueAction),
@@ -604,7 +609,6 @@ class HomePageState extends State<HomePage> {
   void _enqueueCurrent() {
     final info = _info;
     if (info == null) return;
-    final trim = _trimOn && info.durationSeconds > 0;
     widget.queue.add(
       url: info.url,
       title: info.title,
@@ -612,14 +616,7 @@ class HomePageState extends State<HomePage> {
       thumbnail: info.thumbnail,
       durationSeconds: info.durationSeconds,
       info: info,
-      options: DownloadOptions(
-        kind: _kind,
-        audioFormat: _audioFormat,
-        maxHeight: _maxHeight,
-        trimStart: trim ? _trimStart : null,
-        trimEnd: trim ? _trimEnd : null,
-        gain: _kind == MediaKind.audio ? _gain : const AudioGain.none(),
-      ),
+      options: _sel.toOptions(info.durationSeconds),
     );
     _showQueued(1);
   }
@@ -632,7 +629,6 @@ class HomePageState extends State<HomePage> {
   Future<void> _download() async {
     final info = _info;
     if (info == null) return;
-    final trim = _trimOn && info.durationSeconds > 0;
     final token = CancelToken();
     setState(() {
       _downloading = true;
@@ -644,14 +640,7 @@ class HomePageState extends State<HomePage> {
       _savedVideo = null;
     });
     try {
-      final options = DownloadOptions(
-        kind: _kind,
-        audioFormat: _audioFormat,
-        maxHeight: _maxHeight,
-        trimStart: trim ? _trimStart : null,
-        trimEnd: trim ? _trimEnd : null,
-        gain: _kind == MediaKind.audio ? _gain : const AudioGain.none(),
-      ).withInfo(info);
+      final options = _sel.toOptions(info.durationSeconds).withInfo(info);
       final r = await _b.download(info.url, options, (p) {
         if (mounted) setState(() => _progress = p);
       }, token);
@@ -660,7 +649,7 @@ class HomePageState extends State<HomePage> {
         _result = r;
         // 음원이면 편집 탭에서 열 수 있게 준비하고, 최근 파일 목록에도 올린다.
         final path = r.filePath;
-        if (_kind == MediaKind.audio && path != null) {
+        if (options.kind == MediaKind.audio && path != null) {
           _saved = SavedAudio(
             title: stripCut(baseNameOf(path)),
             path: path,
@@ -671,7 +660,7 @@ class HomePageState extends State<HomePage> {
           );
         }
         // 영상이면 영상 편집 탭에서 열 수 있게 준비한다.
-        if (_kind == MediaKind.video && path != null) {
+        if (options.kind == MediaKind.video && path != null) {
           _savedVideo = SavedAudio(
             title: stripCut(baseNameOf(path)),
             path: path,
@@ -733,13 +722,21 @@ class HomePageState extends State<HomePage> {
         final gutter = wide ? 30.0 : 16.0;
         final pinFooter = box.maxHeight >= 420;
         final card = _ready ? _shown : _quick;
-        Widget page(Key key, List<Widget> children, {required double top, required double bottom}) => Center(
+        Widget page(
+          Key key,
+          List<Widget> children, {
+          required double top,
+          required double bottom,
+        }) => Center(
           key: key,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1080),
             child: Padding(
               padding: EdgeInsets.fromLTRB(gutter, top, gutter, bottom),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: children,
+              ),
             ),
           ),
         );
@@ -750,13 +747,18 @@ class HomePageState extends State<HomePage> {
         ];
         final after = [
           if (!_ready) ...[
-            if (_quick != null) _buildInfoCard(_quick!, wide, loading: true),
-            _buildSetup(),
+            if (_quick != null) _infoCard(_quick!, wide, loading: true),
+            EngineSetupPanel(
+              message: _setupMsg,
+              progress: _setupProgress,
+              error: _setupError,
+              onRetry: _setup,
+            ),
           ] else ...[
             ..._buildMainCard(card, wide),
             if (!pinFooter) ...[
               const SizedBox(height: 18),
-              _buildFooter(wide, gutter),
+              _footer(wide, gutter),
             ],
           ],
         ];
@@ -775,7 +777,7 @@ class HomePageState extends State<HomePage> {
                 ),
               ),
             ),
-            if (_ready && pinFooter) _buildFooter(wide, gutter),
+            if (_ready && pinFooter) _footer(wide, gutter),
           ],
         );
       },
@@ -846,43 +848,18 @@ class HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _buildSetup() {
-    if (_setupError != null) {
-      return Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.error_outline, size: 40),
-            const SizedBox(height: 12),
-            Text('준비에 실패했습니다', style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 8),
-            Text(_setupError!, textAlign: TextAlign.center),
-            const SizedBox(height: 16),
-            FilledButton(onPressed: _setup, child: const Text('다시 시도')),
-          ],
-        ),
-      );
-    }
-    return Padding(
-      padding: const EdgeInsets.all(32),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(_setupMsg),
-          const SizedBox(height: 16),
-          LinearProgressIndicator(value: _setupProgress),
-        ],
-      ),
-    );
-  }
-
   /// 링크 입력 줄부터 정보 카드 위까지(검색 결과·재생목록 등).
   List<Widget> _buildMainTop(bool wide) {
     final info = _info;
     return [
-      _buildUrlRow(),
-      if (_fetchError != null) _errorText(_fetchError!),
+      SearchInputRow(
+        controller: _urlCtl,
+        enabled: !_downloading,
+        onSubmit: _fetch,
+        onClear: _clearUrl,
+        onPaste: _paste,
+      ),
+      if (_fetchError != null) ErrorText(_fetchError!),
       if (_fetching)
         const Padding(
           padding: EdgeInsets.only(top: 16),
@@ -959,824 +936,72 @@ class HomePageState extends State<HomePage> {
             children: [
               Expanded(
                 flex: 9,
-                child: _buildInfoCard(shown, wide, loading: loading),
+                child: _infoCard(shown, wide, loading: loading),
               ),
               const SizedBox(width: 16),
-              Expanded(
-                flex: 11,
-                child: _buildOptions(shown, loading: loading),
-              ),
+              Expanded(flex: 11, child: _optionsCard(shown, loading: loading)),
             ],
           )
         else ...[
-          _buildInfoCard(shown, wide, loading: loading),
+          _infoCard(shown, wide, loading: loading),
           const SizedBox(height: 12),
-          _buildOptions(shown, loading: loading),
+          _optionsCard(shown, loading: loading),
         ],
       ],
       if (_info == null && !_fetching && _playlist == null && _search == null)
         Padding(
           padding: const EdgeInsets.only(top: 18),
-          child: _buildEmpty(),
+          child: const EmptyDownloadCard(),
         ),
     ];
   }
 
-  Widget _buildEmpty() {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 16),
-        child: Column(
-          children: [
-            Container(
-              width: 52,
-              height: 52,
-              decoration: BoxDecoration(
-                color: colors.secondaryContainer,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Icon(Icons.video_library_outlined, color: colors.primary),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              '저장할 영상을 검색하거나 링크를 붙여넣으세요',
-              style: theme.textTheme.titleSmall,
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// 주소칸 안에 나란히 붙일 작은 아이콘 버튼(기본 아이콘 버튼은 최소 48 크기라 서로 멀어 보인다).
-  Widget _smallIconButton(IconData icon, String tooltip, VoidCallback? onTap) {
-    final colors = Theme.of(context).colorScheme;
-    return Tooltip(
-      message: tooltip,
-      child: InkResponse(
-        onTap: onTap,
-        radius: 18,
-        child: SizedBox(
-          width: 30,
-          height: 36,
-          child: Icon(
-            icon,
-            size: 20,
-            color: onTap == null ? colors.outline : colors.onSurfaceVariant,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildUrlRow() {
-    final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('유튜브 검색 또는 링크', style: theme.textTheme.labelLarge),
-        const SizedBox(height: 6),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _urlCtl,
-                enabled: !_downloading,
-                textInputAction: TextInputAction.search,
-                decoration: InputDecoration(
-                  // 안내 문구는 글자를 한 자라도 치면 사라진다. 돋보기 아이콘도 안내 문구의 일부로 같이 사라진다.
-                  hint: Row(
-                    children: [
-                      Icon(
-                        Icons.search,
-                        size: 20,
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '검색어나 유튜브 주소를 입력하세요',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant
-                                .withValues(alpha: .7),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  isDense: true,
-                  contentPadding: const EdgeInsets.fromLTRB(14, 14, 4, 14),
-                  suffixIconConstraints: const BoxConstraints(
-                    minWidth: 0,
-                    minHeight: 0,
-                  ),
-                  suffixIcon: ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: _urlCtl,
-                    builder: (context, value, _) => Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (value.text.isNotEmpty)
-                            _smallIconButton(
-                              Icons.close,
-                              '모두 지우기',
-                              _downloading ? null : _clearUrl,
-                            ),
-                          _smallIconButton(
-                            Icons.content_paste,
-                            '붙여넣기',
-                            _downloading ? null : _paste,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                onSubmitted: (_) => _fetch(),
-              ),
-            ),
-            const SizedBox(width: 8),
-            PillButton(
-              onPressed: _downloading ? null : _fetch,
-              tooltip: '검색',
-              icon: const Icon(Icons.search, size: 20),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget _buildInfoCard(
-    MediaInfo info,
-    bool wide, {
-    bool loading = false,
-  }) {
+  Widget _infoCard(MediaInfo info, bool wide, {bool loading = false}) {
     final entry = info.asEntry(
       fallback: _search?.entries.where((e) => e.id == info.id).firstOrNull,
     );
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    // 그림이 아직 없거나 오는 중일 때는 검은색 · 회색 사선 무늬(로딩 중 표시).
-    const stripes = LoadingStripes();
-    final failed = ColoredBox(
-      color: colors.surfaceContainerHighest,
-      child: Icon(Icons.movie_outlined, color: colors.primary),
-    );
-    final thumbnail = AspectRatio(
-      aspectRatio: 16 / 9,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (info.thumbnail == null)
-            (loading ? stripes : failed)
-          else
-            Image.network(
-              info.thumbnail!,
-              key: ValueKey(info.url),
-              gaplessPlayback: true,
-              fit: BoxFit.cover,
-              loadingBuilder: (context, child, progress) =>
-                  progress == null ? child : stripes,
-              errorBuilder: (_, _, _) => failed,
-            ),
-          // 정보를 받는 중이면 재생할 수 있는지 아직 모르므로 일단 버튼을 보여 준다.
-          if (loading || info.canPlay)
-            Positioned.fill(
-              child: Tooltip(
-                message: '앱에서 바로 보기',
-                child: Material(
-                  type: MaterialType.transparency,
-                  child: InkWell(
-                    onTap: () => widget.onPlay(entry, results: _search),
-                    child: Center(
-                      child: DecoratedBox(
-                        decoration: const BoxDecoration(
-                          color: Color(0xB3000000),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Padding(
-                          padding: EdgeInsets.all(wide ? 10 : 5),
-                          child: Icon(
-                            Icons.play_arrow_rounded,
-                            semanticLabel: '앱에서 바로 보기',
-                            size: wide ? 40 : 26,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          if (info.durationSeconds > 0)
-            Positioned(
-              right: 5,
-              bottom: 5,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: const Color(0xE621192F),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 5,
-                    vertical: 2,
-                  ),
-                  child: Text(
-                    formatSeconds(info.durationSeconds),
-                    style: const TextStyle(fontSize: 11, color: Colors.white),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-    final details = Padding(
-      padding: EdgeInsets.all(wide ? 15 : 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'YouTube',
-            style: theme.textTheme.labelSmall?.copyWith(color: colors.primary),
-          ),
-          const SizedBox(height: 3),
-          Text(
-            info.title,
-            maxLines: wide ? 3 : 2,
-            overflow: TextOverflow.ellipsis,
-            style:
-                (wide ? theme.textTheme.titleLarge : theme.textTheme.titleSmall)
-                    ?.copyWith(fontWeight: FontWeight.w800),
-          ),
-          const SizedBox(height: 4),
-          VideoMetadata(
-            video: entry,
-            onChannel: () => widget.onChannel?.call(entry),
-          ),
-        ],
-      ),
-    );
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: wide
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [thumbnail, details],
-            )
-          : Padding(
-              padding: const EdgeInsets.all(7),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 105,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(7),
-                      child: thumbnail,
-                    ),
-                  ),
-                  Expanded(child: details),
-                ],
-              ),
-            ),
+    return MediaInfoCard(
+      info: info,
+      entry: entry,
+      wide: wide,
+      loading: loading,
+      onPlay: () => widget.onPlay(entry, results: _search),
+      onChannel: () => widget.onChannel?.call(entry),
     );
   }
 
-  Widget _buildOptions(MediaInfo info, {bool loading = false}) {
-    final busy = _downloading;
-    final canTrim = info.durationSeconds > 1;
-    final trimmed = _trimOn && canTrim;
-    final fraction = _selectedFraction(info);
-    String size(int? bytes) => loading
-        ? '계산 중'
-        : bytes == null
-        ? '—'
-        : '약 ${formatBytes(bytes)}';
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final sectionDivider = Border(
-      top: BorderSide(color: colors.outlineVariant),
-    );
-    // 조회 중에는 값이 필요한 조작부만 흐리게 하고 누를 수 없게 한다(펼치기 줄은 눌러도 된다).
-    Widget dim(Widget w) =>
-        loading ? IgnorePointer(child: Opacity(opacity: .45, child: w)) : w;
-    final card = Card(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(13, 13, 13, 2),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '저장 옵션',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            SegmentedButton<MediaKind>(
-              showSelectedIcon: false,
-              style: SegmentedButton.styleFrom(
-                backgroundColor: colors.surfaceContainerHighest,
-                selectedBackgroundColor: colors.secondaryContainer,
-                selectedForegroundColor: colors.primary,
-                side: BorderSide(color: colors.outlineVariant),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              segments: const [
-                ButtonSegment(
-                  value: MediaKind.audio,
-                  icon: Icon(Icons.headphones, size: 17),
-                  label: Text('음원'),
-                ),
-                ButtonSegment(
-                  value: MediaKind.video,
-                  icon: EditMediaIcon.video(size: 17),
-                  label: Text('영상'),
-                ),
-              ],
-              selected: {_kind},
-              onSelectionChanged: busy
-                  ? null
-                  : (s) => setState(() => _kind = s.first),
-            ),
-            const SizedBox(height: 12),
-            if (_kind == MediaKind.audio)
-              SlidingChoice<String>(
-                values: AppSettings.audioFormats,
-                value: _audioFormat,
-                labelBuilder: (format) => format.toUpperCase(),
-                detailBuilder: (format) => size(
-                  estimateAudioBytes(info, format, fraction: fraction),
-                ),
-                onChanged: busy
-                    ? null
-                    : (format) => setState(() => _audioFormat = format),
-              )
-            else
-              SlidingChoice<int?>(
-                values: AppSettings.videoHeights,
-                value: _maxHeight,
-                labelBuilder: (height) =>
-                    height == null ? '최고' : '${height}p',
-                detailBuilder: (height) => size(
-                  estimateVideoBytes(info, height, fraction: fraction),
-                ),
-                onChanged: busy
-                    ? null
-                    : (height) => setState(() => _maxHeight = height),
-              ),
-            const SizedBox(height: 10),
-            ExpansionTile(
-              // 접혀 있으면 처음부터 끝까지, 펼치면 구간만 저장한다(펼침 = 구간 자르기 켜짐).
-              key: ValueKey('trim-${info.url}'),
-              initiallyExpanded: _trimOn,
-              enabled: (canTrim || loading) && !busy,
-              onExpansionChanged: (open) {
-                setState(() => _trimOn = open);
-                // 구간 자르기를 펼치면 미리듣기에 쓸 소리를 미리 받아 둔다(너무 긴 영상은 제외).
-                if (open && !loading && canTrim && info.durationSeconds <= 1800) {
-                  unawaited(
-                    _preview.prefetch(info.url, audioUrl: info.audioUrlFor(_audioFormat)),
-                  );
-                }
-              },
-              dense: true,
-              tilePadding: EdgeInsets.zero,
-              shape: sectionDivider,
-              collapsedShape: sectionDivider,
-              leading: Icon(Icons.content_cut, size: 17, color: colors.primary),
-              title: const Text('구간 자르기'),
-              subtitle: loading && !canTrim
-                  ? const Text('영상 길이를 확인하는 중…')
-                  : !canTrim
-                  ? const Text('길이를 알 수 없는 영상은 자를 수 없습니다.')
-                  : trimmed
-                  ? Text(
-                      '${formatSeconds(_trimStart)}–${formatSeconds(_trimEnd)}',
-                    )
-                  : const Text('필요한 부분만 저장하려면 펼치세요'),
-              childrenPadding: const EdgeInsets.only(bottom: 12),
-              children: [
-                if (loading && !canTrim)
-                  IgnorePointer(
-                    child: Opacity(
-                      opacity: .45,
-                      child: Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: colors.surfaceContainerLow,
-                          borderRadius: BorderRadius.circular(11),
-                          border: Border.all(color: colors.outlineVariant),
-                        ),
-                        child: const Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [TrimSelectorSkeleton(), RangePreviewSkeleton()],
-                        ),
-                      ),
-                    ),
-                  ),
-                if (trimmed)
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: colors.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(11),
-                      border: Border.all(color: colors.outlineVariant),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        TrimSelector(
-                          duration: info.durationSeconds,
-                          start: _trimStart,
-                          end: _trimEnd,
-                          enabled: !busy,
-                          onChanged: (s, e) => setState(() {
-                            _trimStart = s;
-                            _trimEnd = e;
-                          }),
-                        ),
-                        if (loading)
-                          const Text('상세 조회가 끝나면 미리 들을 수 있어요.')
-                        else
-                          RangePreview(
-                            // 다른 영상을 조회하면 미리듣기 플레이어도 새로 만든다.
-                            key: ValueKey(info.url),
-                            start: _trimStart,
-                            end: _trimEnd,
-                            storyboard: info.storyboard,
-                            render: (s, e) => _preview.render(
-                              info.url,
-                              s,
-                              e,
-                              _gain,
-                              audioUrl: info.audioUrlFor(_audioFormat),
-                            ),
-                            enabled: !busy,
-                          ),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-            if (_kind == MediaKind.audio)
-              ExpansionTile(
-                initiallyExpanded: false,
-                maintainState: true,
-                dense: true,
-                tilePadding: EdgeInsets.zero,
-                shape: sectionDivider,
-                collapsedShape: sectionDivider,
-                leading: Icon(
-                  Icons.volume_up_outlined,
-                  size: 17,
-                  color: colors.primary,
-                ),
-                title: const Text('음량 조절'),
-                childrenPadding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
-                children: [
-                  dim(
-                    GainSelector(
-                      value: _gain,
-                      enabled: !busy,
-                      onPreview: () {
-                        // 음량을 비교해 듣기 좋게, 선택한 곳(또는 곡 앞쪽 30% 지점)에서 15초만 들려 준다.
-                        final s0 = trimmed ? _trimStart : 0;
-                        final e0 = trimmed ? _trimEnd : info.durationSeconds;
-                        final s1 = e0 - s0 > 30
-                            ? s0 + ((e0 - s0) * 0.3).floor()
-                            : s0;
-                        final e1 = e0 - s1 > 15 ? s1 + 15 : e0;
-                        return _preview.render(
-                          info.url,
-                          s1,
-                          e1,
-                          _gain,
-                          audioUrl: info.audioUrlFor(_audioFormat),
-                        );
-                      },
-                      analysisSource: (
-                        info.url,
-                        trimmed ? _trimStart : null,
-                        trimmed ? _trimEnd : null,
-                      ),
-                      onAuto: (token) async {
-                        // 소리를 한 번에 받아 두면(보통 1초 안팎) yt-dlp 로 다시 받는 것보다 분석이 훨씬 빠르다.
-                        // 너무 긴 영상은 전체를 받는 게 낭비라 기존 방식(필요한 구간만 yt-dlp 로)을 쓴다.
-                        if (info.durationSeconds <= 1800) {
-                          await _preview.prefetch(
-                            info.url,
-                            audioUrl: info.audioUrlFor(_audioFormat),
-                          );
-                        }
-                        return _b.measureGain(
-                          info.url,
-                          token,
-                          remote: true,
-                          startSec: trimmed ? _trimStart.toDouble() : null,
-                          endSec: trimmed ? _trimEnd.toDouble() : null,
-                        );
-                      },
-                      onChanged: (g) => setState(() => _gain = g),
-                    ),
-                  ),
-                ],
-              ),
-          ],
-        ),
-      ),
-    );
-    return card;
-  }
+  Widget _optionsCard(MediaInfo info, {bool loading = false}) =>
+      DownloadOptionsCard(
+        info: info,
+        selection: _sel,
+        onUpdate: (change) => setState(() => _sel = change(_sel)),
+        backend: _b,
+        preview: _preview,
+        loading: loading,
+        busy: _downloading,
+      );
 
-  double _selectedFraction(MediaInfo info) =>
-      _trimOn && info.durationSeconds > 1
-      ? (_trimEnd - _trimStart) / info.durationSeconds
-      : 1.0;
-
-  Widget _buildActionArea() {
-    final p = _progress;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (_downloading) ...[
-          LinearProgressIndicator(value: p?.percent),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  p == null
-                      ? ''
-                      : p.percent != null
-                      ? '${p.stage} ${(p.percent! * 100).toStringAsFixed(0)}%'
-                      : p.stage,
-                ),
-              ),
-              TextButton(
-                onPressed: () => _token?.cancel(),
-                child: const Text('취소'),
-              ),
-            ],
-          ),
-        ],
-        if (_dlError != null) _errorText(_dlError!),
-        if (_result != null) _buildResult(_result!),
-        if (_saved != null && !_downloading)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: PillButton(
-              onPressed: () => widget.editController.open(_saved!),
-              icon: const EditMediaIcon.audio(),
-              label: const Text('편집하기 (듣고 구간 자르기)'),
-            ),
-          ),
-        if (_savedVideo != null && !_downloading)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: PillButton(
-              onPressed: () => widget.videoController.open(_savedVideo!),
-              icon: const EditMediaIcon.video(),
-              label: const Text('영상 편집하기 (보면서 구간 자르기)'),
-            ),
-          ),
-      ],
-    );
-  }
-
-  Widget _buildFooter(bool wide, double gutter) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final info = _info;
-    final duration = info?.durationSeconds ?? _quick?.durationSeconds ?? 0;
-    final trimmed = _trimOn && duration > 1;
-    final bytes = info == null
-        ? null
-        : _kind == MediaKind.audio
-        ? estimateAudioBytes(
-            info,
-            _audioFormat,
-            fraction: _selectedFraction(info),
-          )
-        : estimateVideoBytes(
-            info,
-            _maxHeight,
-            fraction: _selectedFraction(info),
-          );
-    final format = _kind == MediaKind.audio
-        ? _audioFormat.toUpperCase()
-        : 'MP4 ${_maxHeight == null ? '최고' : '${_maxHeight}p'}';
-    final button = FilledButton.icon(
-      onPressed: info == null || _downloading || _fetching ? null : _download,
-      icon: const Icon(Icons.download, size: 19),
-      label: Text(
-        _downloading
-            ? '다운로드 중…'
-            : trimmed
-            ? '구간 다운로드'
-            : '다운로드',
-      ),
-    );
-    final loading = _loadingVideo;
+  Widget _footer(bool wide, double gutter) => DownloadFooter(
+    backend: _b,
+    wide: wide,
+    gutter: gutter,
+    info: _info,
+    duration: _info?.durationSeconds ?? _quick?.durationSeconds ?? 0,
+    loading: _loadingVideo,
+    selection: _sel,
+    downloading: _downloading,
+    fetching: _fetching,
     // 재생목록·검색 결과 화면에서는 받기 버튼이 목록 안에 있다.
-    final listMode = _playlist != null || _showResults;
-    final queueButton = PillButton(
-      onPressed: info == null || _downloading || _fetching
-          ? null
-          : _enqueueCurrent,
-      tooltip: '대기열에 담기',
-      icon: const Icon(Icons.playlist_add, size: 20),
-      label: wide ? const Text('대기열에 담기') : null,
-    );
-    final summary = (info == null && !loading)
-        ? null
-        : Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: wide
-                ? CrossAxisAlignment.end
-                : CrossAxisAlignment.start,
-            children: [
-              Text(
-                loading
-                    ? '$format · 용량 확인 중'
-                    : bytes == null
-                    ? format
-                    : '$format · 약 ${formatBytes(bytes)}',
-                maxLines: 2,
-                style: theme.textTheme.labelLarge?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              if (duration > 0)
-                Text(
-                  trimmed
-                      ? '선택 구간 · ${formatSeconds(_trimEnd - _trimStart)}'
-                      : '전체 길이 · ${formatSeconds(duration)}',
-                  style: theme.textTheme.labelSmall,
-                )
-              else if (loading)
-                Text('길이 확인 중', style: theme.textTheme.labelSmall),
-            ],
-          );
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: colors.surface,
-        border: Border(top: BorderSide(color: colors.outlineVariant)),
-      ),
-      child: SafeArea(
-        top: false,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1080),
-            child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: gutter, vertical: 10),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (_downloading || _result != null || _dlError != null) ...[
-                    _buildActionArea(),
-                    const SizedBox(height: 10),
-                  ],
-                  if (wide)
-                    Row(
-                      children: [
-                        Expanded(child: _buildSaveLocation()),
-                        if (summary != null) ...[
-                          const SizedBox(width: 12),
-                          Flexible(child: summary),
-                        ],
-                        if (!listMode) ...[
-                          const SizedBox(width: 12),
-                          queueButton,
-                          const SizedBox(width: 8),
-                          button,
-                        ],
-                      ],
-                    )
-                  else
-                    Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _buildSaveLocation(),
-                        if (!listMode) const SizedBox(height: 8),
-                        if (listMode)
-                          const SizedBox.shrink()
-                        else if (summary == null)
-                          button
-                        else
-                          Row(
-                            children: [
-                              Expanded(child: summary),
-                              const SizedBox(width: 8),
-                              queueButton,
-                              const SizedBox(width: 8),
-                              button,
-                            ],
-                          ),
-                      ],
-                    ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildResult(DownloadResult r) {
-    return Card(
-      color: Theme.of(context).colorScheme.secondaryContainer,
-      child: ListTile(
-        dense: true,
-        leading: const Icon(Icons.check_circle),
-        title: const Text('저장 완료'),
-        subtitle: Tooltip(
-          message: r.location,
-          child: SelectableText(r.location, maxLines: 2),
-        ),
-        trailing: (!_b.canReveal || r.filePath == null)
-            ? null
-            : TextButton(
-                onPressed: () => _b.reveal(r),
-                child: const Text('폴더 열기'),
-              ),
-      ),
-    );
-  }
-
-  Widget _buildSaveLocation() {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    return Row(
-      children: [
-        Container(
-          width: 34,
-          height: 34,
-          decoration: BoxDecoration(
-            color: colors.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Icon(Icons.folder_outlined, size: 18, color: colors.primary),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '저장 위치',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-              Text(
-                _b.saveLocationLabel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelMedium,
-              ),
-            ],
-          ),
-        ),
-        if (_b.canChooseFolder)
-          TextButton(
-            onPressed: _downloading
-                ? null
-                : () async {
-                    await _b.chooseFolder();
-                    if (mounted) setState(() {});
-                  },
-            child: const Text('변경'),
-          ),
-      ],
-    );
-  }
-
-  Widget _errorText(String text) => Padding(
-    padding: const EdgeInsets.only(top: 12),
-    child: Text(
-      text,
-      style: TextStyle(color: Theme.of(context).colorScheme.error),
-    ),
+    listMode: _playlist != null || _showResults,
+    progress: _progress,
+    result: _result,
+    error: _dlError,
+    saved: _saved,
+    savedVideo: _savedVideo,
+    editController: widget.editController,
+    videoController: widget.videoController,
+    onDownload: _download,
+    onEnqueue: _enqueueCurrent,
+    onCancel: () => _token?.cancel(),
   );
 }
