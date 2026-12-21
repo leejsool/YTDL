@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models.dart';
+import '../util/audio_player_life.dart';
 import 'pill_button.dart';
 
 class GainSelector extends StatefulWidget {
@@ -90,7 +91,8 @@ class _GainSelectorState extends State<GainSelector>
   @override
   void dispose() {
     _spin.dispose();
-    _player?.dispose();
+    // 바로 dispose 하면 Windows 에서 앱이 죽을 수 있다(audio_player_life.dart 참고).
+    unawaited(retireAudioPlayer(_player));
     _pending?.cancel();
     _focus.dispose();
     super.dispose();
@@ -129,7 +131,8 @@ class _GainSelectorState extends State<GainSelector>
         });
       await p.setReleaseMode(ReleaseMode.stop);
       await p.stop();
-      await p.play(DeviceFileSource(path));
+      if (!mounted) return;
+      await trackPlayerWork(p, p.play(DeviceFileSource(path)));
       if (mounted) setState(() => _previewPlaying = true);
     } catch (e) {
       if (mounted) {

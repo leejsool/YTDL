@@ -30,7 +30,9 @@ main 에 push 하거나 PR 을 열면 GitHub Actions(`ci.yml`, ubuntu)가 `flutt
 
 - `flutter test integration_test ... -d windows` 는 `build\windows\...\Debug\ytdl.exe` 를 테스트용 exe 로 **덮어쓴다**.
   그 exe 는 직접 실행해도 창이 뜨지 않는다. 앱을 직접 띄우려면 `flutter build windows` 또는 `flutter run -d windows` 로 다시 빌드한다.
-- `integration_test/windows_flow_test.dart` 는 3번에 1번꼴로 실패한다(원인 미확인). 한 번 실패했다고 바로 회귀로 판단하지 않는다.
+- `AudioPlayer` 는 `dispose()` 를 바로 부르지 말고 `retireAudioPlayer()` 로 버린다. 소스를 여는 일은 `trackPlayerWork()` 로 감싼다(`lib/util/audio_player_life.dart`).
+  Windows 플러그인이 로딩·seek 중에 dispose 되면 앱이 접근 위반으로 죽는다. 재현: `integration_test/audio_editor_swap_test.dart`.
+- 통합 테스트는 앱 설정(SharedPreferences)을 실제로 쓴다. 마지막 탭(`lastTab`)처럼 앞 실행이 남긴 값이 다음 실행에 영향을 주므로 테스트 시작 때 지운다.
 - libmpv 는 빌드할 때 GitHub 에서 받는다. Gradle 이 시간 초과로 실패하면 README 의 "앱에서 바로 보기" 항목대로 `curl -L` 로 미리 받아 둔다.
 - Android 쪽 음량 처리(`loudnorm`/`alimiter`, Kotlin + 내장 ffmpeg)는 실기기에서 아직 확인하지 못했다.
 

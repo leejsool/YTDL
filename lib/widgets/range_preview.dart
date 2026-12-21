@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 
+import '../util/audio_player_life.dart';
 import '../util/preview_media.dart';
 import '../util/time_format.dart';
 import 'loading_stripes.dart';
@@ -56,7 +57,8 @@ class _RangePreviewState extends State<RangePreview> {
     for (final s in _subs) {
       s.cancel();
     }
-    _player?.dispose();
+    // 바로 dispose 하면 Windows 에서 앱이 죽을 수 있다(audio_player_life.dart 참고).
+    unawaited(retireAudioPlayer(_player));
     super.dispose();
   }
 
@@ -102,7 +104,8 @@ class _RangePreviewState extends State<RangePreview> {
       await p.stop();
       _offsetMs = fromSec * 1000;
       _posMs = _offsetMs;
-      await p.play(DeviceFileSource(path));
+      if (!mounted) return;
+      await trackPlayerWork(p, p.play(DeviceFileSource(path)));
       if (mounted) setState(() => _everPlayed = true);
     } catch (e) {
       if (mounted) {

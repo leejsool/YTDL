@@ -88,6 +88,8 @@ void main() {
     // 저장 폴더를 테스트 전용으로 지정(사용자 Downloads 를 어지럽히지 않음).
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('saveDir', _outDir);
+    // 앱은 마지막 탭을 기억한다. 이전 실행이 편집 탭에서 끝났으면 그 탭으로 열려 입력칸을 못 찾으므로 지운다.
+    await prefs.remove('lastTab');
     if (Directory(_outDir).existsSync()) Directory(_outDir).deleteSync(recursive: true);
 
     // 알려진 문제 하나(접근성 트리 구성 중 프레임워크 assertion)는 따로 세고 넘어간다. 나머지 오류는 그대로 실패 처리.
@@ -109,18 +111,28 @@ void main() {
     await pumpUntil(t, () => find.byType(TextField).evaluate().isNotEmpty,
         what: '엔진 준비(내려받기) 후 메인 화면');
     final bin = '${Platform.environment['LOCALAPPDATA']}\\YTDL\\bin';
-    for (final f in ['yt-dlp.exe', 'ffmpeg.exe', 'deno.exe']) {
+    // yt-dlp 는 폴더형(bin\ytdlp\yt-dlp.exe)을 먼저 쓰고, 그걸 못 받았을 때만 단일 exe(bin\yt-dlp.exe)를 쓴다.
+    expect(
+      File('$bin\\ytdlp\\yt-dlp.exe').existsSync() || File('$bin\\yt-dlp.exe').existsSync(),
+      isTrue,
+      reason: 'yt-dlp.exe 준비됨',
+    );
+    for (final f in ['ffmpeg.exe', 'deno.exe']) {
       expect(File('$bin\\$f').existsSync(), isTrue, reason: '$f 준비됨');
     }
 
     // 2) 링크 조회 + 예상 용량 표시
     await t.enterText(find.byType(TextField).first, _url);
     await tapIt(t, find.byTooltip('검색'));
-    // 제목·썸네일은 간단 정보로 먼저 뜬다. 전체 조회가 끝나(?? 가 사라질) 때까지 기다린다.
+    // 제목·썸네일은 간단 정보로 먼저 뜬다. 전체 조회가 끝나 용량 자리의 '계산 중' 이
+    // '약 …' 으로 바뀔 때까지 기다린다(제목만 보고 넘어가면 조회가 끝났는지에 따라 성패가 갈린다).
     await pumpUntil(t,
-        () => find.text('Me at the zoo').evaluate().isNotEmpty && find.textContaining('??').evaluate().isEmpty,
-        what: '영상 정보 표시');
-    expect(find.textContaining('약 '), findsWidgets, reason: '예상 용량 표시');
+        () =>
+            find.text('Me at the zoo').evaluate().isNotEmpty &&
+            find.textContaining('계산 중').evaluate().isEmpty &&
+            find.textContaining('약 ').evaluate().isNotEmpty,
+        timeout: const Duration(seconds: 60),
+        what: '영상 정보 표시(예상 용량)');
 
     // 3) 음원(MP3) 구간 자르기 5~12초
     await tapIt(t, find.text('구간 자르기'));

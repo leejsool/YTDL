@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../backend/backend.dart';
 import '../models.dart';
+import '../util/audio_player_life.dart';
 import '../util/names.dart';
 import '../util/time_format.dart';
 import 'gain_selector.dart';
@@ -112,7 +113,8 @@ class _AudioEditorState extends State<AudioEditor> {
     for (final s in _subs) {
       s.cancel();
     }
-    _player.dispose();
+    // 바로 dispose 하면 Windows 에서 앱이 죽을 수 있다(audio_player_life.dart 참고).
+    unawaited(retireAudioPlayer(_player));
     _startCtl.dispose();
     _endCtl.dispose();
     super.dispose();
@@ -145,7 +147,12 @@ class _AudioEditorState extends State<AudioEditor> {
   Future<void> _load() async {
     try {
       await _player.setReleaseMode(ReleaseMode.stop);
-      await _player.setSource(DeviceFileSource(_a.path));
+      // 그사이 화면이 사라졌으면 소스를 열지 않는다(버리는 중인 플레이어에 일을 더 주지 않는다).
+      if (!mounted) return;
+      await trackPlayerWork(
+        _player,
+        _player.setSource(DeviceFileSource(_a.path)),
+      );
       final d = await _player.getDuration();
       if (d != null) _setDuration(d.inMilliseconds);
       await _prime();
@@ -243,7 +250,7 @@ class _AudioEditorState extends State<AudioEditor> {
       if (!mounted || gen != _gainGen) return;
       final wasPlaying = _playing;
       final pos = _posMs;
-      await _player.setSource(DeviceFileSource(path));
+      await trackPlayerWork(_player, _player.setSource(DeviceFileSource(path)));
       await _player.setVolume(1);
       await _player.seek(Duration(milliseconds: pos));
       _loadedDb = db;

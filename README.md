@@ -132,8 +132,9 @@ flutter test test/gain_test.dart                          # 인자·이름 + 실
 flutter test integration_test/gain_backend_test.dart      # 진짜 DesktopBackend 로 다운로드·자르기 + 음량(네트워크 필요, 창 안 띄움)
 ```
 
-> `windows_flow_test.dart` 는 가끔 실패한다(원래 코드에서도 3번 중 1번 실패). 한 번 더 돌려 보고, 계속 실패하면 원인을 살필 것.
-> 한 번은 `audioplayers_windows_plugin.dll` 접근 위반으로 앱이 죽었다(편집 탭에서 두 번째 파일을 여는 단계).
+> `windows_flow_test.dart` 가 3번 중 1번꼴로 실패하던 원인은 앱이 실제로 죽는 문제였다. 편집기에서 파일을 연 직후(로딩·seek 중) 다른 파일을 열면
+> `audioplayers_windows_plugin.dll` 이 이미 지운 플레이어를 건드려 접근 위반으로 죽었다. 지금은 플레이어를 바로 dispose 하지 않고
+> 하던 일이 끝나길 기다렸다가 버린다(`lib/util/audio_player_life.dart`). 재현 테스트: `integration_test/audio_editor_swap_test.dart`(네트워크 불필요).
 > Android 쪽(Kotlin + 내장 ffmpeg 의 `loudnorm`/`alimiter`/인코더)은 실기기에서 아직 확인하지 못했다.
 
 ## 재생 지연(첫 재생이 버벅이는지) 측정
