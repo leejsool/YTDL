@@ -48,3 +48,83 @@ bool isPlaylistOnlyUrl(String url) {
 /// 재생목록 ID 로 만든 표준 주소.
 String playlistUrlFor(String listId) =>
     'https://www.youtube.com/playlist?list=$listId';
+
+final _channelId = RegExp(r'^UC[\w-]{22}$');
+
+String? youtubeChannelId(Object? value) =>
+    value is String && _channelId.hasMatch(value) ? value : null;
+
+String? youtubeAvatarUrl(Object? value) {
+  if (value is! String) return null;
+  final uri = Uri.tryParse(value.startsWith('//') ? 'https:$value' : value);
+  if (uri == null || uri.scheme != 'https' ||
+      !(uri.host.endsWith('.ggpht.com') ||
+        uri.host.endsWith('.googleusercontent.com') ||
+        uri.host.endsWith('.ytimg.com'))) {
+    return null;
+  }
+  return uri.toString();
+}
+
+String? youtubeThumbnailUrl(dynamic image) {
+  final thumbnails = image is Map ? image['thumbnails'] : null;
+  if (thumbnails is! List) return null;
+  for (final item in thumbnails.whereType<Map>().toList().reversed) {
+    final url = youtubeAvatarUrl(item['url']);
+    if (url != null) return url;
+  }
+  return null;
+}
+
+const youtubeWebAgent =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+    '(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36';
+
+String videosForChannel(String id) =>
+    'https://www.youtube.com/channel/$id/videos';
+
+/// 채널 링크와 @핸들을 동영상 탭으로 통일한다. 영상·재생목록 링크는 그대로 둔다.
+String? channelVideosUrl(String input) {
+  final link = input.startsWith('@')
+      ? 'https://www.youtube.com/$input'
+      : linkFromInput(input);
+  if (link == null) return null;
+  final uri = Uri.tryParse(link);
+  if (uri == null ||
+      !(uri.host == 'youtube.com' || uri.host.endsWith('.youtube.com'))) {
+    return null;
+  }
+  final parts = uri.pathSegments;
+  if (parts.isEmpty) return null;
+  final handle = parts.first.startsWith('@');
+  final length = handle ? 1 : 2;
+  if (parts.length < length || parts.length > length + 1) return null;
+  if (parts.length > length &&
+      !const {
+        '',
+        'videos',
+        'featured',
+        'shorts',
+        'streams',
+        'playlists',
+        'about',
+      }.contains(parts.last)) {
+    return null;
+  }
+  if (!handle && !const {'c', 'user', 'channel'}.contains(parts.first)) {
+    return null;
+  }
+  final name = handle ? parts.first.substring(1) : parts[1];
+  if (name.isEmpty ||
+      name == '.' ||
+      name == '..' ||
+      RegExp(r'[/\\\s]').hasMatch(name)) {
+    return null;
+  }
+  if (parts.first == 'channel' && youtubeChannelId(name) == null) return null;
+  return Uri(
+    scheme: 'https',
+    host: 'www.youtube.com',
+    pathSegments: [...parts.take(length), 'videos'],
+  ).toString();
+}

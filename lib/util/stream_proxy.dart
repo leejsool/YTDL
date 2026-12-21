@@ -81,15 +81,16 @@ class StreamProxy {
       var firstEnd = _chunkEnd(start);
       if (askedEnd != null && askedEnd < firstEnd) firstEnd = askedEnd;
       HttpClientResponse? first = await _get(client, target, start, firstEnd);
-      if (first.statusCode != HttpStatus.partialContent) {
-        if (first.statusCode >= 400 && first.statusCode < 500) _refused.add(self);
+      if (first.statusCode != HttpStatus.partialContent && first.statusCode != HttpStatus.ok) {
+        if (!gone && _expired(first.statusCode)) _refused.add(self);
         await _reject(res, first);
         return;
       }
       // 전체 크기: 주소의 clen, 없으면 첫 응답의 Content-Range.
       final total =
           int.tryParse(target.queryParameters['clen'] ?? '') ??
-          int.tryParse(first.headers.value(HttpHeaders.contentRangeHeader)?.split('/').last ?? '');
+          int.tryParse(first.headers.value(HttpHeaders.contentRangeHeader)?.split('/').last ?? '') ??
+          (first.statusCode == HttpStatus.ok && first.contentLength > 0 ? first.contentLength : null);
       if (total == null || start >= total) {
         await first.drain<void>();
         res.statusCode = total == null ? HttpStatus.badGateway : HttpStatus.requestedRangeNotSatisfiable;
@@ -125,7 +126,7 @@ class StreamProxy {
         }
         if (up.statusCode != HttpStatus.partialContent && up.statusCode != HttpStatus.ok) {
           await up.drain<void>();
-          if (up.statusCode >= 400 && up.statusCode < 500) _refused.add(self);
+          if (!gone && _expired(up.statusCode)) _refused.add(self);
           // 이미 보내기 시작했으므로 오류 코드를 줄 수 없다. 연결을 끊어 mpv 가 다시 요청하게 한다.
           throw HttpException('HTTP ${up.statusCode}');
         }
@@ -184,7 +185,25 @@ class StreamProxy {
   /// [pos] 가 들어 있는 조각의 끝(조각 경계에 맞춰 요청해야 건너뛰기 뒤에도 같은 경계로 이어진다).
   static int _chunkEnd(int pos) => pos - pos % chunkSize + chunkSize - 1;
 
+  // 끝을 확인하는 범위 요청(416) 등은 주소가 만료됐다는 뜻이 아니다.
+  static bool _expired(int status) => const {401, 403, 404, 410}.contains(status);
+
   Future<HttpClientResponse> _get(HttpClient client, Uri url, int from, int to) async {
+    // 일시적인 거절이나 연결 끊김은 전체 정보를 다시 조회하기 전에 같은 범위로 한 번 더 확인한다.
+    try {
+      final first = await _rangeRequest(client, url, from, to);
+      if (first.statusCode != 403 && first.statusCode < 500) return first;
+      await first.drain<void>().timeout(const Duration(seconds: 2));
+    } on IOException {
+      // 연결을 새로 열어 같은 위치에서 다시 시도한다.
+    } on TimeoutException {
+      // 첫 요청이 응답하지 않았다.
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    return _rangeRequest(client, url, from, to);
+  }
+
+  Future<HttpClientResponse> _rangeRequest(HttpClient client, Uri url, int from, int to) async {
     final sw = Stopwatch()..start();
     final req = await client.getUrl(url);
     req.headers

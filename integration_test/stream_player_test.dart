@@ -98,6 +98,28 @@ void main() {
     return sw.elapsedMilliseconds;
   }
 
+  testWidgets('첫 오디오 주소가 실패해도 영상 재조회 없이 대체 트랙으로 시작한다', (tester) async {
+    final brokenAudio = MediaInfo(
+      id: info.id,
+      title: info.title,
+      uploader: info.uploader,
+      url: info.url,
+      durationSeconds: info.durationSeconds,
+      videoStreams: info.videoStreams,
+      previewAudioUrl: 'http://127.0.0.1:1/unavailable',
+      alternateAudioUrl: info.previewAudioUrl,
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: SingleChildScrollView(child: StreamPlayer(info: brokenAudio))),
+    ));
+    await waitFor(tester, () => player!.state.playing &&
+        (player!.state.audioParams.sampleRate ?? 0) > 0 &&
+        player!.state.position > Duration.zero, what: '대체 소리 재생');
+    expect(find.textContaining('소리를 불러오지 못했어요'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 300));
+  });
+
   testWidgets('영상과 소리를 같이 재생하고, 화질을 바꾸면 보던 곳에서 이어 본다', (tester) async {
     expect(info.canPlay, isTrue, reason: '영상·소리 스트림이 둘 다 있어야 한다');
     await tester.pumpWidget(

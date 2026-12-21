@@ -1,9 +1,12 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'backend/backend.dart';
 import 'screens/app_shell.dart';
 import 'theme.dart';
+import 'widgets/pip_host.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -24,6 +27,7 @@ class YtdlApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ytdlTheme(Brightness.light),
       darkTheme: ytdlTheme(Brightness.dark),
+      builder: Platform.isAndroid ? (_, child) => PipHost(child: child!) : null,
       home: AppShell(backend: backend),
     );
   }

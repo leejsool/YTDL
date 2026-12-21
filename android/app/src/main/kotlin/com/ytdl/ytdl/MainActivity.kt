@@ -1,7 +1,11 @@
 package com.ytdl.ytdl
 
+import android.app.PictureInPictureParams
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.util.Rational
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -47,6 +51,36 @@ class MainActivity : FlutterActivity() {
     }
     private var events: EventChannel.EventSink? = null
     private var channel: MethodChannel? = null
+    private var pipChannel: MethodChannel? = null
+    private var pipEnabled = false
+    private val pipSupported by lazy {
+        packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    }
+
+    private fun pipParams(): PictureInPictureParams {
+        val builder = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(pipEnabled)
+        }
+        return builder.build()
+    }
+
+    private fun enterSmallWindow(): Boolean {
+        if (!pipSupported || !pipEnabled || isFinishing) return false
+        return runCatching {
+            isInPictureInPictureMode || enterPictureInPictureMode(pipParams())
+        }.getOrDefault(false)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) enterSmallWindow()
+    }
+
+    override fun onPictureInPictureModeChanged(inPip: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(inPip, newConfig)
+        pipChannel?.invokeMethod("changed", inPip)
+    }
     private var sharedText: String? = null
     private var initialized = false
 
@@ -58,6 +92,19 @@ class MainActivity : FlutterActivity() {
         sharedText = extractSharedText(intent)
 
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        pipChannel = MethodChannel(messenger, "ytdl/pip").also { pip ->
+            pip.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "playing" -> {
+                        pipEnabled = pipSupported && call.arguments == true
+                        if (pipSupported) runCatching { setPictureInPictureParams(pipParams()) }
+                        result.success(null)
+                    }
+                    "enter" -> result.success(enterSmallWindow())
+                    else -> result.notImplemented()
+                }
+            }
+        }
         EventChannel(messenger, "ytdl/progress").setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, sink: EventChannel.EventSink?) {
                 events = sink
@@ -101,6 +148,7 @@ class MainActivity : FlutterActivity() {
                 if (call.argument<Boolean>("playlist") == true) {
                     // 재생목록: 영상마다 분석하지 않고 목록만 읽는다.
                     req.addOption("--flat-playlist")
+                    req.addOption("--extractor-args", "youtubetab:approximate_date")
                     req.addOption("--yes-playlist")
                     req.addOption("--playlist-end", (call.argument<Number>("limit")?.toInt() ?: 200).toString())
                 } else {

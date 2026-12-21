@@ -9,6 +9,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../models.dart';
 import '../util/preview_media.dart';
 import '../util/stream_proxy.dart';
+import 'pip_host.dart';
 
 /// 유튜브 영상을 받지 않고 앱 안에서 바로 보여 주는 플레이어.
 ///
@@ -21,6 +22,7 @@ class StreamPlayer extends StatefulWidget {
     required this.info,
     this.active = true,
     this.onClose,
+    this.onWatched,
     this.onNext,
     this.onPrevious,
     this.resumeRequest = 0,
@@ -43,6 +45,7 @@ class StreamPlayer extends StatefulWidget {
   /// 이 플레이어가 있는 탭이 보이는 중인지. 다른 탭으로 가면 멈춘다.
   final bool active;
   final VoidCallback? onClose;
+  final VoidCallback? onWatched;
   final VoidCallback? onNext;
   final VoidCallback? onPrevious;
   final int resumeRequest;
@@ -78,6 +81,8 @@ class _StreamPlayerState extends State<StreamPlayer> {
   StreamSubscription<String>? _refused;
   StreamSubscription<bool>? _bufferingSub;
   StreamSubscription<bool>? _completedSub;
+  StreamSubscription<bool>? _playingSub;
+  StreamSubscription<Duration>? _watchSub;
   final _videoKey = GlobalKey<VideoState>();
 
   /// mpv 가 받아 둔 게 모자라 기다리는 중(건너뛴 직후 등). 스피너는 [_opening] 과 합쳐 하나만 보인다.
@@ -99,7 +104,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
   String? _videoUrl;
   String? _audioUrl;
 
-  /// 여는 중에 영상 쪽이 실패하면(주소 만료·접속 실패 등) 여기로 받아 바로 실패로 처리한다.
+  /// 영상과 소리를 순서대로 열며 현재 단계의 실패만 받는다.
   Completer<String>? _openFailed;
 
   /// 새 주소 받기는 1분에 한 번까지만(계속 거절되면 되풀이하지 않고 알린다).
@@ -126,6 +131,20 @@ class _StreamPlayerState extends State<StreamPlayer> {
   void initState() {
     super.initState();
     StreamPlayer.debugOnPlayer?.call(_player);
+    if (Platform.isAndroid) {
+      _syncPip();
+      _playingSub = _player.stream.playing.listen((_) => _syncPip());
+    }
+    if (widget.onWatched != null) {
+      _watchSub = _player.stream.position.listen((position) {
+        if (_disposed || !widget.active || !_player.state.playing ||
+            position <= Duration.zero) {
+          return;
+        }
+        unawaited(_watchSub?.cancel());
+        widget.onWatched?.call();
+      });
+    }
     _completedSub = _player.stream.completed.listen((done) async {
       if (!done || _disposed || _opening || _recovering || _error != null ||
           !widget.active || widget.onNext == null) {
@@ -140,8 +159,10 @@ class _StreamPlayerState extends State<StreamPlayer> {
       if (mounted && b != _buffering) setState(() => _buffering = b);
     });
     _errors = _player.stream.error.listen((e) {
+      if (_disposed || _recovering || _error != null) return;
       // 소리 트랙을 못 붙이면 영상만 소리 없이 재생되므로 실패로 본다.
       if (e.contains('external file')) {
+        if (_audioUrl == null || (e.contains('127.0.0.1:') && !e.contains(_audioUrl!))) return;
         _streamFailed('소리를 불러오지 못했어요.', sound: true);
         return;
       }
@@ -160,18 +181,42 @@ class _StreamPlayerState extends State<StreamPlayer> {
   @override
   void didUpdateWidget(StreamPlayer old) {
     super.didUpdateWidget(old);
+    if (widget.active != old.active) _syncPip();
     if (old.active && !widget.active) unawaited(_player.pause());
-    if (widget.active && old.resumeRequest != widget.resumeRequest && !_opening) {
+    if (widget.active && old.resumeRequest != widget.resumeRequest && !_opening && _error == null) {
       unawaited(_player.play());
+    }
+  }
+
+  void _syncPip() {
+    if (!Platform.isAndroid || _disposed) return;
+    PipHost.update(_video, active: widget.active, playing: _player.state.playing);
+  }
+
+  Future<void> _enterPip() async {
+    if (_opening || !widget.active || _error != null) return;
+    if (!_player.state.playing) await _player.play();
+    if (!mounted || !widget.active) return;
+    _syncPip();
+    final entered = await PipHost.enter();
+    if (!entered && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('작은 창을 열 수 없어요. Android 설정에서 YTDL의 화면 속 화면 허용 여부를 확인해 주세요.'),
+      ));
     }
   }
 
   @override
   void dispose() {
     _disposed = true;
+    unawaited(_playingSub?.cancel());
+    if (Platform.isAndroid) PipHost.update(_video, active: false, playing: false);
+    final failed = _openFailed;
+    if (failed != null && !failed.isCompleted) failed.complete('재생 종료');
     unawaited(_errors?.cancel());
     unawaited(_refused?.cancel());
     unawaited(_completedSub?.cancel());
+    unawaited(_watchSub?.cancel());
     unawaited(_bufferingSub?.cancel());
     unawaited(_player.dispose());
     _quality.dispose();
@@ -182,23 +227,24 @@ class _StreamPlayerState extends State<StreamPlayer> {
   /// 소리 쪽이면([sound]) 소리 없이 계속 재생되지 않게 새 주소를 받는 동안 멈춘다.
   /// 영상 쪽이면 받아 둔 만큼(수십 초)은 그대로 보다가 새 주소로 이어 본다.
   void _streamFailed(String message, {bool sound = false}) {
-    if (_disposed) return;
+    if (_disposed || _recovering || _error != null) return;
     final failed = _openFailed;
-    if (failed != null && !failed.isCompleted) {
-      failed.complete(message);
-    } else {
+    if (failed != null) {
+      if (!failed.isCompleted) failed.complete(message);
+    } else if (!_opening) {
       unawaited(_fail(message, pause: sound));
     }
   }
 
   /// 새 주소로 다시 열어 보고, 그럴 수 없으면 [message] 를 보여 준다.
-  Future<void> _fail(String message, {bool pause = true}) async {
+  Future<void> _fail(String message, {bool pause = true, Duration? resumeAt}) async {
     final reload = widget.reload;
     final last = _lastRecovery;
     if (reload == null ||
         _recovering ||
         (last != null && DateTime.now().difference(last) < const Duration(minutes: 1))) {
       if (_recovering) return;
+      unawaited(_player.pause());
       if (mounted) {
         setState(() {
           _opening = false;
@@ -222,11 +268,12 @@ class _StreamPlayerState extends State<StreamPlayer> {
       final fresh = await reload();
       if (_disposed) return;
       _info = fresh;
-      final at = _player.state.position;
+      final at = resumeAt ?? _player.state.position;
       _recovering = false;
       await _open(at: at > Duration.zero ? at : null);
     } catch (e) {
       if (mounted) {
+        unawaited(_player.pause());
         setState(() {
           _opening = false;
           _error = '$message 새 주소도 받지 못했어요: ${e.toString().replaceFirst('Exception: ', '')}';
@@ -238,9 +285,32 @@ class _StreamPlayerState extends State<StreamPlayer> {
     }
   }
 
+  // setAudioTrack이 끝나도 mpv가 실제로 소리를 열지 못할 수 있다.
+  // 명령 완료와 실제 트랙 목록을 모두 확인하고 실패한 시도의 리스너는 즉시 해제한다.
+  Future<void> _loadTrack(Future<void> Function() load, {required bool audio}) async {
+    final failed = _openFailed = Completer<String>();
+    final ready = Completer<void>();
+    final sub = _player.stream.tracks.listen((tracks) {
+      final available = audio ? tracks.audio : tracks.video;
+      if (!ready.isCompleted && available.any((t) => t.id != 'auto' && t.id != 'no')) {
+        ready.complete();
+      }
+    });
+    try {
+      await Future.any<void>([
+        load().then((_) => ready.future),
+        failed.future.then<void>((message) => throw Exception(message)),
+      ]).timeout(Duration(seconds: audio ? 15 : 30));
+    } finally {
+      if (identical(_openFailed, failed)) _openFailed = null;
+      await sub.cancel();
+    }
+  }
+
   /// [_height] 화질로 연다. [at] 이 있으면 그 위치부터(화질을 바꿀 때 보던 곳에서 이어 보기).
   Future<void> _open({Duration? at}) async {
     final gen = ++_openGen;
+    _videoUrl = _audioUrl = null;
     final info = _info;
     final stream = pickPlaybackVideo(info.videoStreams, _height);
     final audio = info.previewAudioUrl;
@@ -275,23 +345,29 @@ class _StreamPlayerState extends State<StreamPlayer> {
         await native.setProperty('hr-seek-framedrop', 'yes');
       }
       final videoUrl = _videoUrl = proxy.register(stream.url);
-      final audioUrl = _audioUrl = proxy.register(audio);
       if (_disposed || gen != _openGen) return;
       // 영상 파일이 열린 뒤에야 바깥 소리 트랙을 붙일 수 있다(mpv 의 audio-add).
-      final failed = _openFailed = Completer<String>();
-      final loaded = _player.stream.tracks.firstWhere(
-        (t) => t.video.any((v) => v.id != 'auto' && v.id != 'no'),
+      await _loadTrack(
+        () => _player.open(Media(videoUrl, start: at), play: false),
+        audio: false,
       );
-      // 실패 쪽이 먼저 끝나면 이 기다림은 버린다(플레이어를 닫을 때 나는 오류도 무시).
-      loaded.ignore();
-      await _player.open(Media(videoUrl, start: at), play: false);
-      await Future.any([
-        loaded,
-        failed.future.then<void>((e) => throw Exception(e)),
-      ]).timeout(const Duration(seconds: 30));
-      if (identical(_openFailed, failed)) _openFailed = null;
-      if (_disposed || gen != _openGen) return;
-      await _player.setAudioTrack(AudioTrack.uri(audioUrl, title: '소리'));
+      final sources = [audio, info.alternateAudioUrl ?? audio];
+      for (var attempt = 0; attempt < sources.length; attempt++) {
+        if (_disposed || gen != _openGen) return;
+        final audioUrl = _audioUrl = proxy.register(sources[attempt]);
+        try {
+          await _loadTrack(
+            () => _player.setAudioTrack(AudioTrack.uri(audioUrl, title: '소리')),
+            audio: true,
+          );
+          break;
+        } catch (_) {
+          _audioUrl = null;
+          if (_disposed || gen != _openGen) return;
+          if (attempt == sources.length - 1) throw Exception('소리를 불러오지 못했어요.');
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+        }
+      }
       if (_disposed || gen != _openGen) return;
       if (widget.active) await _player.play();
       if (mounted && gen == _openGen) setState(() => _opening = false);
@@ -301,13 +377,12 @@ class _StreamPlayerState extends State<StreamPlayer> {
       failure = '재생하지 못했어요: ${e.toString().replaceFirst('Exception: ', '')}';
     }
     if (failure != null) {
-      _openFailed = null;
-      if (!_disposed && gen == _openGen) await _fail(failure);
+      if (!_disposed && gen == _openGen) await _fail(failure, resumeAt: at);
     }
   }
 
   Future<void> _changeHeight(int height) async {
-    if (height == _height) return;
+    if (height == _height || _opening || _recovering) return;
     final at = _player.state.position;
     setState(() => _height = height);
     await _open(at: at > Duration.zero ? at : null);
@@ -338,6 +413,13 @@ class _StreamPlayerState extends State<StreamPlayer> {
     ];
     const desktopFullscreen = Tooltip(message: '전체 화면', child: MaterialDesktopFullscreenButton());
     const mobileFullscreen = Tooltip(message: '전체 화면', child: MaterialFullscreenButton());
+    final pip = Tooltip(
+      message: '작은 창으로 재생',
+      child: MaterialCustomButton(
+        onPressed: _enterPip,
+        icon: const Icon(Icons.picture_in_picture_alt_outlined),
+      ),
+    );
     return MaterialVideoControlsTheme(
       normal: kDefaultMaterialVideoControlsThemeData.copyWith(
         bufferingIndicatorBuilder: _noIndicator,
@@ -349,6 +431,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
               message: theaterLabel,
               child: MaterialCustomButton(onPressed: onTheater, icon: theaterIcon),
             ),
+          if (Platform.isAndroid) pip,
           mobileFullscreen,
         ],
       ),
@@ -357,6 +440,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
           const MaterialPositionIndicator(),
           const Spacer(),
           quality,
+          if (Platform.isAndroid) pip,
           mobileFullscreen,
         ],
       ),
@@ -397,11 +481,14 @@ class _StreamPlayerState extends State<StreamPlayer> {
             children: [
               ColoredBox(
                 color: Colors.black,
-                child: _withControlBars(
-                  Video(
-                    key: _videoKey,
-                    controller: _video,
-                    controls: AdaptiveVideoControls,
+                child: AbsorbPointer(
+                  absorbing: _opening || _error != null,
+                  child: _withControlBars(
+                    Video(
+                      key: _videoKey,
+                      controller: _video,
+                      controls: AdaptiveVideoControls,
+                    ),
                   ),
                 ),
               ),

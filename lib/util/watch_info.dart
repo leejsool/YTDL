@@ -4,6 +4,7 @@ import 'dart:io';
 
 import '../models.dart';
 import 'oembed.dart';
+import 'youtube_url.dart';
 
 /// 공개 영상 페이지에서 제목과 길이만 먼저 읽는다. 실패하면 상세 조회에 맡긴다.
 Future<MediaInfo?> fetchWatchInfo(String url) async {
@@ -88,6 +89,8 @@ Future<MediaInfo?> readWatchInfo(Stream<String> html, String url) async {
           url: url,
           title: title,
           uploader: data['author']?.toString() ?? '',
+          channelId: youtubeChannelId(data['channelId']),
+          viewCount: int.tryParse(data['viewCount'].toString()),
           durationSeconds: seconds,
           thumbnail: 'https://i.ytimg.com/vi/$id/hqdefault.jpg',
         );

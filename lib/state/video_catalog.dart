@@ -47,23 +47,33 @@ class VideoCatalog {
 }
 
 extension VideoEntry on MediaInfo {
-  PlaylistEntry get entry => PlaylistEntry(
+  PlaylistEntry get entry => asEntry();
+
+  PlaylistEntry asEntry({PlaylistEntry? fallback}) => PlaylistEntry(
     id: id,
     title: title,
-    uploader: uploader,
+    uploader: uploader.isEmpty ? fallback?.uploader ?? '' : uploader,
+    channelId: channelId ?? fallback?.channelId,
+    channelIcon: channelIcon ?? fallback?.channelIcon,
     url: url,
     durationSeconds: durationSeconds,
-    thumbnail: thumbnail,
+    thumbnail: thumbnail ?? fallback?.thumbnail,
+    viewCount: viewCount ?? fallback?.viewCount,
+    publishedAt: publishedAt ?? fallback?.publishedAt,
   );
 }
 
 extension EntryPreview on PlaylistEntry {
   MediaInfo get preview => MediaInfo(
+    channelId: channelId,
+    channelIcon: channelIcon,
     id: id,
     title: title,
     uploader: uploader,
     url: url,
     durationSeconds: durationSeconds ?? 0,
     thumbnail: thumbnail,
+    viewCount: viewCount,
+    publishedAt: publishedAt,
   );
 }

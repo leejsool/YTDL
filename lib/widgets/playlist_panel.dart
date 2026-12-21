@@ -6,6 +6,7 @@ import '../util/time_format.dart';
 import 'edit_media_icon.dart';
 import 'pill_button.dart';
 import 'sliding_choice.dart';
+import 'video_metadata.dart';
 
 /// 재생목록에서 받을 영상을 고르고, 형식·화질을 정해 대기열에 담는 카드.
 class PlaylistPanel extends StatefulWidget {
@@ -67,7 +68,7 @@ class _PlaylistPanelState extends State<PlaylistPanel> {
     final p = widget.playlist;
     final entries = p.entries;
     final allSelected = _selected.length == entries.length;
-    final listHeight = (entries.length * 64.0).clamp(120.0, 380.0);
+    final listHeight = (entries.length * 80.0).clamp(120.0, 380.0);
 
     final notes = <String>[
       if (p.truncated) '앞의 ${entries.length}개만 불러왔어요(전체 ${p.totalCount}개)',
@@ -192,7 +193,6 @@ class _PlaylistPanelState extends State<PlaylistPanel> {
               height: listHeight,
               child: ListView.builder(
                 itemCount: entries.length,
-                itemExtent: 64,
                 itemBuilder: (context, i) => _tile(theme, entries[i]),
               ),
             ),
@@ -223,86 +223,87 @@ class _PlaylistPanelState extends State<PlaylistPanel> {
           _selected.add(e.id);
         }
       }),
-      child: Row(
-        children: [
-          Checkbox(
-            value: checked,
-            visualDensity: VisualDensity.compact,
-            onChanged: (v) => setState(() {
-              if (v == true) {
-                _selected.add(e.id);
-              } else {
-                _selected.remove(e.id);
-              }
-            }),
-          ),
-          Tooltip(
-            message: '재생 탭에서 보기',
-            child: GestureDetector(
-              onTap: () => widget.onPlay(e),
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  SizedBox(
-                    width: 80,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(6),
-                      child: AspectRatio(
-                        aspectRatio: 16 / 9,
-                        child: e.thumbnail == null
-                            ? ColoredBox(color: colors.surfaceContainerHighest)
-                            : Image.network(
-                                e.thumbnail!,
-                                fit: BoxFit.cover,
-                                cacheWidth: 160,
-                                errorBuilder: (_, _, _) => ColoredBox(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Row(
+          children: [
+            Checkbox(
+              value: checked,
+              visualDensity: VisualDensity.compact,
+              onChanged: (v) => setState(() {
+                if (v == true) {
+                  _selected.add(e.id);
+                } else {
+                  _selected.remove(e.id);
+                }
+              }),
+            ),
+            Tooltip(
+              message: '재생 탭에서 보기',
+              child: GestureDetector(
+                onTap: () => widget.onPlay(e),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    SizedBox(
+                      width: 80,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: AspectRatio(
+                          aspectRatio: 16 / 9,
+                          child: e.thumbnail == null
+                              ? ColoredBox(
                                   color: colors.surfaceContainerHighest,
+                                )
+                              : Image.network(
+                                  e.thumbnail!,
+                                  fit: BoxFit.cover,
+                                  cacheWidth: 160,
+                                  errorBuilder: (_, _, _) => ColoredBox(
+                                    color: colors.surfaceContainerHighest,
+                                  ),
                                 ),
-                              ),
+                        ),
                       ),
                     ),
-                  ),
-                  const CircleAvatar(
-                    radius: 14,
-                    backgroundColor: Colors.black54,
-                    child: Icon(
-                      Icons.play_arrow,
-                      size: 20,
-                      color: Colors.white,
+                    const CircleAvatar(
+                      radius: 14,
+                      backgroundColor: Colors.black54,
+                      child: Icon(
+                        Icons.play_arrow,
+                        size: 20,
+                        color: Colors.white,
+                      ),
                     ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    e.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium,
                   ),
+                  VideoMetadata(video: e),
+                  if (e.durationSeconds != null)
+                    Text(
+                      formatSeconds(e.durationSeconds!),
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
                 ],
               ),
             ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  e.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodyMedium,
-                ),
-                Text(
-                  [
-                    if (e.uploader.isNotEmpty) e.uploader,
-                    if (e.durationSeconds != null)
-                      formatSeconds(e.durationSeconds!),
-                  ].join(' · '),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

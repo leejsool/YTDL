@@ -2,6 +2,8 @@
 library;
 
 import 'util/preview_media.dart';
+import 'util/video_metadata.dart';
+import 'util/youtube_url.dart';
 
 enum MediaKind { audio, video }
 
@@ -48,6 +50,8 @@ class FormatInfo {
 
 class MediaInfo {
   MediaInfo({
+    this.channelId,
+    this.channelIcon,
     required this.id,
     required this.title,
     required this.uploader,
@@ -57,10 +61,13 @@ class MediaInfo {
     this.formats = const [],
     this.storyboard,
     this.previewAudioUrl,
+    this.alternateAudioUrl,
     this.m4aAudioUrl,
     this.opusAudioUrl,
     this.videoStreams = const [],
     this.uploadDate,
+    this.publishedAt,
+    this.viewCount,
     this.rawJson,
     DateTime? fetchedAt,
   }) : fetchedAt = fetchedAt ?? DateTime.now();
@@ -68,6 +75,8 @@ class MediaInfo {
   final String id;
   final String title;
   final String uploader;
+  final String? channelId;
+  final String? channelIcon;
   final String url;
   final int durationSeconds;
   final String? thumbnail;
@@ -78,6 +87,9 @@ class MediaInfo {
 
   /// 구간 미리듣기용 소리 전용 스트림 주소(없으면 미리듣기를 숨긴다). 몇 시간 뒤에는 만료된다.
   final String? previewAudioUrl;
+
+  /// 재생 중 소리 연결이 실패할 때만 쓰는 같은 언어의 다른 스트림.
+  final String? alternateAudioUrl;
 
   /// 재인코딩 없이 그대로 m4a / opus 로 저장할 수 있는 소리 스트림 주소(없으면 null).
   final String? m4aAudioUrl;
@@ -91,6 +103,8 @@ class MediaInfo {
 
   /// 올린 날짜(YYYYMMDD). 저장하는 파일의 태그에 적는다.
   final String? uploadDate;
+  final DateTime? publishedAt;
+  final int? viewCount;
 
   /// [format] (mp3 | m4a | opus) 으로 저장할 때 받을 소리 스트림 주소.
   /// 같은 코덱의 스트림이 있으면 그걸 골라 다시 인코딩하지 않게 하고, 없으면 가장 좋은 소리를 쓴다.
@@ -121,17 +135,22 @@ class MediaInfo {
   }) {
     final rawFormats = j['formats'] as List?;
     final duration = (j['duration'] as num?)?.round() ?? 0;
+    final audio = pickPreviewAudioUrl(rawFormats, j['requested_formats'] as List?);
     return MediaInfo(
       rawJson: raw,
       storyboard: Storyboard.fromFormats(rawFormats, duration),
-      previewAudioUrl: pickPreviewAudioUrl(rawFormats, j['requested_formats'] as List?),
+      previewAudioUrl: audio,
+      alternateAudioUrl: pickAlternateAudioUrl(rawFormats, audio),
       m4aAudioUrl: pickAudioUrlByCodec(rawFormats, 'mp4a'),
       opusAudioUrl: pickAudioUrlByCodec(rawFormats, 'opus'),
       videoStreams: VideoStream.fromFormats(rawFormats),
       uploadDate: j['upload_date'] as String?,
+      publishedAt: videoPublishedAt(j),
+      viewCount: (j['view_count'] as num?)?.round(),
       id: (j['id'] ?? '').toString(),
       title: (j['title'] ?? '(제목 없음)').toString(),
       uploader: (j['uploader'] ?? j['channel'] ?? '').toString(),
+      channelId: youtubeChannelId(j['channel_id']),
       url: url,
       durationSeconds: (j['duration'] as num?)?.round() ?? 0,
       thumbnail: j['thumbnail'] as String?,
@@ -143,6 +162,8 @@ class MediaInfo {
   }
 }
 
+typedef YoutubeChannel = ({String id, String name});
+
 /// 재생목록 안의 영상 하나(목록에서 읽은 가벼운 정보). 길이를 모를 수도 있다.
 class PlaylistEntry {
   const PlaylistEntry({
@@ -150,9 +171,12 @@ class PlaylistEntry {
     required this.title,
     required this.url,
     this.uploader = '',
+    this.channelId,
+    this.channelIcon,
     this.durationSeconds,
     this.thumbnail,
     this.viewCount,
+    this.publishedAt,
     this.isLive = false,
   });
 
@@ -160,12 +184,33 @@ class PlaylistEntry {
   final String title;
   final String url;
   final String uploader;
+  final String? channelId;
+  final String? channelIcon;
+  YoutubeChannel? get channel {
+    final id = youtubeChannelId(channelId);
+    return id == null ? null : (id: id, name: uploader.isEmpty ? id : uploader);
+  }
   final int? durationSeconds;
   final String? thumbnail;
   final int? viewCount;
+  final DateTime? publishedAt;
 
   /// 지금 생방송 중이거나 아직 시작하지 않은 방송(끝이 없어서 받을 수 없다).
   final bool isLive;
+
+  PlaylistEntry withStatsFrom(PlaylistEntry video) => PlaylistEntry(
+    id: id,
+    title: title,
+    url: url,
+    uploader: uploader,
+    channelId: channelId,
+    channelIcon: channelIcon,
+    durationSeconds: durationSeconds,
+    thumbnail: thumbnail,
+    isLive: isLive,
+    viewCount: video.viewCount ?? viewCount,
+    publishedAt: video.publishedAt ?? publishedAt,
+  );
 }
 
 /// 유튜브 검색 결과.
@@ -206,6 +251,7 @@ class SearchResults {
 
 class PlaylistInfo {
   const PlaylistInfo({
+    this.channelId,
     required this.title,
     required this.uploader,
     required this.url,
@@ -218,6 +264,7 @@ class PlaylistInfo {
   final String uploader;
   final String url;
   final List<PlaylistEntry> entries;
+  final String? channelId;
 
   /// 재생목록에 들어 있는 영상 수(유튜브가 알려 준 값). 앞부분만 읽었으면 [entries] 보다 크다.
   final int? totalCount;
@@ -229,6 +276,12 @@ class PlaylistInfo {
 
   /// `yt-dlp --flat-playlist --dump-single-json` 결과를 읽는다.
   factory PlaylistInfo.fromJson(Map<String, dynamic> j, String url) {
+    // 채널 동영상 탭의 flat 결과에는 영상마다 채널 정보가 붙지 않는다.
+    // 일반 재생목록의 소유자는 영상의 게시자와 다를 수 있다.
+    final fromChannel = url.endsWith('/videos') && channelVideosUrl(url) == url;
+    final owner = (j['channel'] ?? j['uploader'] ?? '').toString();
+    final channelId = youtubeChannelId(j['channel_id']) ??
+        (fromChannel ? youtubeChannelId(j['id']) : null);
     final entries = <PlaylistEntry>[];
     var skipped = 0;
     for (final e in (j['entries'] as List? ?? const [])) {
@@ -251,17 +304,22 @@ class PlaylistInfo {
           id: id,
           title: title.isEmpty ? id : title,
           url: rawUrl.startsWith('http') ? rawUrl : 'https://www.youtube.com/watch?v=$id',
-          uploader: (e['uploader'] ?? e['channel'] ?? '').toString(),
+          uploader: (e['uploader'] ?? e['channel'] ?? (fromChannel ? owner : ''))
+              .toString(),
+          channelId: youtubeChannelId(e['channel_id']) ??
+              (fromChannel ? channelId : null),
           durationSeconds: (e['duration'] as num?)?.round(),
           thumbnail: thumb ?? 'https://i.ytimg.com/vi/$id/mqdefault.jpg',
           viewCount: (e['view_count'] as num?)?.round(),
+          publishedAt: videoPublishedAt(e),
           isLive: e['live_status'] == 'is_live' || e['live_status'] == 'is_upcoming',
         ),
       );
     }
     return PlaylistInfo(
+      channelId: channelId,
       title: (j['title'] ?? '(제목 없음)').toString(),
-      uploader: (j['uploader'] ?? j['channel'] ?? '').toString(),
+      uploader: owner,
       url: url,
       entries: entries,
       totalCount: (j['playlist_count'] as num?)?.round(),

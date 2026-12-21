@@ -9,11 +9,23 @@ import '../state/playback_library.dart';
 import '../state/settings.dart';
 import '../state/video_catalog.dart';
 import '../theme.dart';
+import '../util/youtube_comments.dart';
 import '../util/youtube_url.dart';
+import '../widgets/channel_avatar.dart';
+import '../widgets/video_comments.dart';
+import '../widgets/video_metadata.dart';
+import '../widgets/discovery_sliver.dart';
 import '../widgets/playback_tile.dart';
 import '../widgets/stream_player.dart';
 
-enum _Section { browse, favorites, later, playlists }
+enum _Section {
+  browse,
+  recommendations,
+  subscriptions,
+  favorites,
+  later,
+  playlists,
+}
 
 class PlaybackPage extends StatefulWidget {
   const PlaybackPage({
@@ -39,7 +51,8 @@ class PlaybackPageState extends State<PlaybackPage> {
   final _scroll = ScrollController();
   final _watchScroll = ScrollController();
   final _browseStart = GlobalKey();
-  final _recent = <PlaylistEntry>[];
+  final _browseKey = GlobalKey();
+  ChannelTarget? _channel;
   _Section _section = _Section.browse;
   String? _list;
   SearchResults? _results;
@@ -64,7 +77,9 @@ class PlaybackPageState extends State<PlaybackPage> {
       : _library.entries(_playingList!);
 
   String? get _collection => switch (_section) {
-    _Section.browse => null,
+    _Section.browse ||
+    _Section.recommendations ||
+    _Section.subscriptions => null,
     _Section.favorites => PlaybackLibrary.favorites,
     _Section.later => PlaybackLibrary.later,
     _Section.playlists => _list,
@@ -102,10 +117,60 @@ class PlaybackPageState extends State<PlaybackPage> {
   void _select(_Section section, [String? list]) {
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
+      _channel = null;
       _section = section;
       _list = list;
     });
     _revealList();
+  }
+
+  void openChannel({
+    String? url,
+    YoutubeChannel? channel,
+    PlaylistEntry? video,
+  }) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(
+      () => _channel = (
+        url: url,
+        channel: channel ?? video?.channel,
+        video: video,
+      ),
+    );
+    _revealList();
+  }
+
+  void _backFromChannel() => _select(_section, _list);
+
+  void _backToHistory() {
+    _searchGen++;
+    _results = null;
+    _remote = null;
+    _searchError = null;
+    _loading = _more = false;
+    _query.clear();
+    _select(_Section.browse);
+  }
+
+  Future<void> _clearHistory() async {
+    final clear = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('시청 기록 삭제'),
+        content: const Text('이 기기의 최근 재생 기록을 모두 지울까요? 추천도 초기화돼요.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('취소'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('삭제'),
+          ),
+        ],
+      ),
+    );
+    if (mounted && clear == true) _library.clearHistory();
   }
 
   // 세로 배치에서는 플레이어가 화면을 채워도 고른 목록이 바로 보이게 한다.
@@ -119,6 +184,11 @@ class PlaybackPageState extends State<PlaybackPage> {
   Future<void> _search() async {
     final input = _query.text.trim();
     if (input.isEmpty) return;
+    final channelUrl = channelVideosUrl(input);
+    if (channelUrl != null) {
+      openChannel(url: channelUrl);
+      return;
+    }
     final url = linkFromInput(input);
     _select(_Section.browse);
     final gen = ++_searchGen;
@@ -159,7 +229,7 @@ class PlaybackPageState extends State<PlaybackPage> {
     } finally {
       if (mounted && gen == _searchGen) {
         setState(() => _loading = false);
-        if (_section == _Section.browse) _revealList();
+        if (_section == _Section.browse && _channel == null) _revealList();
       }
     }
   }
@@ -192,6 +262,23 @@ class PlaybackPageState extends State<PlaybackPage> {
   bool _same(PlaylistEntry a, PlaylistEntry? b) =>
       b != null && VideoCatalog.keyOf(a.url) == VideoCatalog.keyOf(b.url);
 
+  void openFromDownload(
+    PlaylistEntry entry, {
+    SearchResults? results,
+    PlaylistInfo? playlist,
+  }) {
+    _searchGen++;
+    _loading = _more = false;
+    _searchError = null;
+    _channel = null;
+    _section = _Section.browse;
+    _list = null;
+    _results = results;
+    _remote = playlist;
+    _query.text = results?.query ?? playlist?.url ?? entry.url;
+    open(entry, remote: playlist?.entries);
+  }
+
   void open(PlaylistEntry entry, {String? list, List<PlaylistEntry>? remote}) {
     _playingList = list;
     _playingRemote = remote;
@@ -219,14 +306,11 @@ class PlaybackPageState extends State<PlaybackPage> {
       if (!mounted || gen != _playGen) return;
       setState(() {
         _info = info;
-        _current = info.entry;
+        _current = info.asEntry(fallback: entry);
         if (!info.canPlay) {
           _playError = '이 영상은 앱에서 재생할 수 없어요.';
           return;
         }
-        _recent.removeWhere((e) => _same(e, _current));
-        _recent.insert(0, _current!);
-        if (_recent.length > 24) _recent.removeLast();
       });
     } catch (e) {
       if (mounted && gen == _playGen) setState(() => _playError = _message(e));
@@ -353,10 +437,14 @@ class PlaybackPageState extends State<PlaybackPage> {
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      canPop: !widget.active || (_current == null && _list == null),
+      canPop:
+          !widget.active ||
+          (_current == null && _list == null && _channel == null),
       onPopInvokedWithResult: (didPop, _) {
         if (didPop || !widget.active) return;
-        if (_current != null) {
+        if (_channel != null) {
+          _backFromChannel();
+        } else if (_current != null) {
           _close();
         } else if (_list != null) {
           _select(_Section.playlists);
@@ -368,7 +456,7 @@ class PlaybackPageState extends State<PlaybackPage> {
           builder: (context, box) {
             final wide = box.maxWidth >= 800;
             final theater = wide && widget.settings.theaterMode;
-            final split = wide && !theater && _current != null;
+            final split = box.maxWidth >= 600 && !theater && _current != null;
             final gutter = wide ? 24.0 : 12.0;
             return Padding(
               padding: EdgeInsets.symmetric(horizontal: gutter),
@@ -385,22 +473,34 @@ class PlaybackPageState extends State<PlaybackPage> {
                   Expanded(
                     child: LayoutBuilder(
                       builder: (context, area) {
-                        final watch = _current == null
-                            ? null
-                            : _watch(wide, theater, area.maxHeight);
+                        final watch = [
+                          if (_current != null)
+                            SliverToBoxAdapter(
+                              child: _watch(wide, theater, area.maxHeight),
+                            ),
+                          if (_info != null)
+                            VideoComments(
+                              key: ValueKey(_current!.id),
+                              videoId: _current!.id,
+                              preview: !split,
+                            ),
+                        ];
                         if (split) {
                           return Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Expanded(
-                                child: SingleChildScrollView(
+                                child: CustomScrollView(
                                   controller: _watchScroll,
-                                  child: watch,
+                                  slivers: watch,
                                 ),
                               ),
-                              const SizedBox(width: 22),
+                              SizedBox(width: wide ? 20 : 12),
                               SizedBox(
-                                width: (area.maxWidth * .32).clamp(304, 420),
+                                width: (area.maxWidth * .34).clamp(
+                                  wide ? 316.0 : 256.0,
+                                  432.0,
+                                ),
                                 child: _browse(compact: true),
                               ),
                             ],
@@ -424,7 +524,7 @@ class PlaybackPageState extends State<PlaybackPage> {
 
   Widget _header(double width, double height) {
     final colors = Theme.of(context).colorScheme;
-    final narrow = width < 1050;
+    final narrow = width < 1120;
     final search = SizedBox(
       height: 46,
       child: TextField(
@@ -480,11 +580,15 @@ class PlaybackPageState extends State<PlaybackPage> {
       ),
     );
     Widget section(_Section section, IconData icon, String title) {
-      final selected = section == _section;
+      final selected = _channel == null && section == _section;
       final fg = selected ? colors.surface : colors.onSurface;
-      if (width < 540) {
+      if (width < 720) {
         return Expanded(
-          flex: section == _Section.later ? 4 : 3,
+          flex: switch (section) {
+            _Section.later => 6,
+            _Section.recommendations || _Section.subscriptions => 3,
+            _ => 5,
+          },
           child: TextButton(
             style: TextButton.styleFrom(
               padding: const EdgeInsets.symmetric(horizontal: 2),
@@ -518,7 +622,7 @@ class PlaybackPageState extends State<PlaybackPage> {
             borderRadius: BorderRadius.circular(10),
           ),
           minimumSize: const Size(36, 38),
-          padding: EdgeInsets.symmetric(horizontal: width < 540 ? 8 : 12),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
         ),
         onPressed: () => _select(section),
         icon: Icon(icon, size: 18),
@@ -532,6 +636,8 @@ class PlaybackPageState extends State<PlaybackPage> {
         Icons.explore_outlined,
         _results == null && _remote == null ? '둘러보기' : '검색 결과',
       ),
+      section(_Section.recommendations, Icons.auto_awesome_outlined, '추천'),
+      section(_Section.subscriptions, Icons.subscriptions_outlined, '구독'),
       section(
         _Section.favorites,
         Icons.star_outline,
@@ -544,7 +650,7 @@ class PlaybackPageState extends State<PlaybackPage> {
         PlaybackLibrary.later,
       ),
     ];
-    final sections = width < 540
+    final sections = width < 720
         ? Row(children: buttons)
         : Wrap(spacing: 6, children: buttons);
     if (height < 185) {
@@ -590,6 +696,11 @@ class PlaybackPageState extends State<PlaybackPage> {
                   }
                 : null,
             onClose: _close,
+            onWatched: () {
+              if (mounted && identical(video, _current)) {
+                _library.watched(video);
+              }
+            },
             onNext: index >= 0 && index + 1 < sequence.length
                 ? () => step(1)
                 : null,
@@ -645,7 +756,7 @@ class PlaybackPageState extends State<PlaybackPage> {
 
     final maxWidth = math.max(200.0, height - 54) * 16 / 9;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 18),
+      padding: const EdgeInsets.only(bottom: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -671,21 +782,28 @@ class PlaybackPageState extends State<PlaybackPage> {
               fontWeight: FontWeight.w800,
             ),
           ),
-          if (video.uploader.isNotEmpty) ...[
+          if (video.uploader.isNotEmpty ||
+              video.viewCount != null ||
+              video.publishedAt != null) ...[
             const SizedBox(height: 9),
             Row(
               children: [
-                CircleAvatar(
-                  radius: 16,
-                  child: Text(video.uploader.characters.first),
-                ),
-                const SizedBox(width: 10),
+                if (video.uploader.isNotEmpty) ...[
+                  InkWell(
+                    onTap: () => openChannel(video: video),
+                    customBorder: const CircleBorder(),
+                    child: ChannelAvatar(video: video, radius: 16),
+                  ),
+                  const SizedBox(width: 10),
+                ],
                 Expanded(
-                  child: Text(
-                    video.uploader,
-                    style: theme.textTheme.titleSmall,
+                  child: VideoMetadata(
+                    video: video,
+                    onChannel: () => openChannel(video: video),
                   ),
                 ),
+                if (video.channel case final channel?)
+                  SubscribeButton(library: _library, channel: channel),
               ],
             ),
           ],
@@ -731,7 +849,14 @@ class PlaybackPageState extends State<PlaybackPage> {
     padding: const EdgeInsets.symmetric(horizontal: 14),
   );
 
-  Widget _browse({required bool compact, Widget? watch}) {
+  Widget _browse({required bool compact, List<Widget> watch = const []}) {
+    final discovery = _channel != null
+        ? DiscoverySection.channel
+        : switch (_section) {
+            _Section.recommendations => DiscoverySection.recommendations,
+            _Section.subscriptions => DiscoverySection.subscriptions,
+            _ => null,
+          };
     final collection = _collection;
     final browse = _section == _Section.browse;
     final managing = _section == _Section.playlists && _list == null;
@@ -742,24 +867,43 @@ class PlaybackPageState extends State<PlaybackPage> {
         ? <PlaylistEntry>[]
         : _results?.entries ??
               _remote?.entries ??
-              _recent.where((e) => !_same(e, _current)).toList();
+              _library.history.where((e) => !_same(e, _current)).toList();
     final title =
         collection ??
         (managing
             ? '내 재생목록'
             : _remote?.title ??
                   (_results == null ? '최근 재생' : '‘${_results!.query}’ 검색 결과'));
-    final showHeader = !browsingRecent || entries.isNotEmpty;
+    final showHeader = !browsingRecent || _library.history.isNotEmpty;
     final loading = browse ? _loading : !_library.loaded;
     final theme = Theme.of(context);
     void play(PlaylistEntry video) =>
         open(video, list: collection, remote: browse ? _remote?.entries : null);
     return CustomScrollView(
+      key: _browseKey,
       controller: _scroll,
       slivers: [
-        if (watch != null) SliverToBoxAdapter(child: watch),
+        ...watch,
         SliverToBoxAdapter(child: SizedBox(key: _browseStart, height: 1)),
-        if (loading && (browse || _library.error == null))
+        if (discovery != null && _library.loaded)
+          DiscoverySliver(
+            key: ValueKey((
+              discovery,
+              _channel,
+              discovery == DiscoverySection.subscriptions
+                  ? Object.hashAll(_library.subscriptions)
+                  : null,
+            )),
+            section: discovery,
+            target: _channel,
+            catalog: widget.catalog,
+            library: _library,
+            onBack: _backFromChannel,
+            onChannel: (channel) => openChannel(channel: channel),
+            buildVideos: (videos) =>
+                _grid(videos, compact, (video) => open(video), null),
+          )
+        else if (loading && (browse || _library.error == null))
           const SliverToBoxAdapter(child: LinearProgressIndicator())
         else if (browse && _searchError != null)
           SliverToBoxAdapter(
@@ -767,16 +911,27 @@ class PlaybackPageState extends State<PlaybackPage> {
               children: [
                 Text(_searchError!),
                 TextButton(onPressed: _search, child: const Text('다시 검색')),
+                TextButton(
+                  onPressed: _backToHistory,
+                  child: const Text('둘러보기'),
+                ),
               ],
             ),
           )
         else ...[
-          if (showHeader)
+          if (showHeader &&
+              (!browsingRecent || entries.isNotEmpty || _info == null))
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Row(
                   children: [
+                    if (browse && !browsingRecent)
+                      IconButton(
+                        tooltip: '최근 재생으로',
+                        onPressed: _backToHistory,
+                        icon: const Icon(Icons.arrow_back),
+                      ),
                     if (_list != null)
                       IconButton(
                         tooltip: '재생목록으로 돌아가기',
@@ -793,6 +948,12 @@ class PlaybackPageState extends State<PlaybackPage> {
                         ),
                       ),
                     ),
+                    if (browsingRecent)
+                      TextButton.icon(
+                        onPressed: _clearHistory,
+                        icon: const Icon(Icons.history_toggle_off),
+                        label: const Text('기록 삭제'),
+                      ),
                     if (managing)
                       TextButton.icon(
                         onPressed: _library.loaded ? () => _newList() : null,
@@ -800,7 +961,7 @@ class PlaybackPageState extends State<PlaybackPage> {
                         label: const Text('새 재생목록'),
                       ),
                     if (entries.isNotEmpty &&
-                        (collection != null || _remote != null))
+                        (collection != null || (browse && _remote != null)))
                       TextButton.icon(
                         onPressed: () => play(entries.first),
                         icon: const Icon(Icons.play_arrow),
@@ -836,52 +997,43 @@ class PlaybackPageState extends State<PlaybackPage> {
                   ),
               ],
             ),
-          if (entries.isEmpty && (!managing || _library.playlists.isEmpty))
+          if (entries.isEmpty && browsingRecent && _info != null)
+            FutureBuilder<WatchDetails>(
+              key: ValueKey('related-${_info!.id}'),
+              future: watchDetails(_info!.id),
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const SliverToBoxAdapter(
+                    child: LinearProgressIndicator(),
+                  );
+                }
+                final related = snapshot.data?.related
+                    .where((video) => !_same(video, _current))
+                    .toList();
+                if (related == null || related.isEmpty) {
+                  return SliverToBoxAdapter(child: _empty(true, false, null));
+                }
+                return SliverMainAxisGroup(
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Text(
+                          '관련 영상',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                      ),
+                    ),
+                    _grid(related, compact, play, null),
+                  ],
+                );
+              },
+            )
+          else if (entries.isEmpty && (!managing || _library.playlists.isEmpty))
             SliverToBoxAdapter(
               child: _empty(browsingRecent, managing, collection),
             ),
-          if (entries.isNotEmpty)
-            SliverLayoutBuilder(
-              builder: (context, constraints) {
-                final width = constraints.crossAxisExtent;
-                final columns = compact ? 1 : (width / 275).floor().clamp(1, 5);
-                const gap = 18.0;
-                final cardWidth = (width - gap * (columns - 1)) / columns;
-                return SliverList.builder(
-                  itemCount: (entries.length / columns).ceil(),
-                  itemBuilder: (context, row) => Padding(
-                    padding: EdgeInsets.only(bottom: compact ? 14 : 24),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        for (
-                          int i = row * columns;
-                          i < math.min((row + 1) * columns, entries.length);
-                          i++
-                        ) ...[
-                          if (i % columns != 0) const SizedBox(width: gap),
-                          SizedBox(
-                            width: cardWidth,
-                            child: PlaybackTile(
-                              video: entries[i],
-                              compact: compact,
-                              selected: _same(entries[i], _current),
-                              onPlay: () => play(entries[i]),
-                              menu: _menu(
-                                entries[i],
-                                collection,
-                                i,
-                                entries.length,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
+          if (entries.isNotEmpty) _grid(entries, compact, play, collection),
           if (browse && _results?.hasMore == true)
             SliverToBoxAdapter(
               child: TextButton(
@@ -892,6 +1044,69 @@ class PlaybackPageState extends State<PlaybackPage> {
         ],
         const SliverToBoxAdapter(child: SizedBox(height: 16)),
       ],
+    );
+  }
+
+  Widget _grid(
+    List<PlaylistEntry> entries,
+    bool compact,
+    ValueChanged<PlaylistEntry> play,
+    String? collection,
+  ) => SliverLayoutBuilder(
+    builder: (context, constraints) {
+      final width = constraints.crossAxisExtent;
+      final columns = compact ? 1 : (width / 275).floor().clamp(1, 5);
+      const gap = 18.0;
+      final cardWidth = (width - gap * (columns - 1)) / columns;
+      return SliverList.builder(
+        itemCount: (entries.length / columns).ceil(),
+        itemBuilder: (context, row) => Padding(
+          padding: EdgeInsets.only(bottom: compact ? 14 : 24),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (
+                int i = row * columns;
+                i < math.min((row + 1) * columns, entries.length);
+                i++
+              ) ...[
+                if (i % columns != 0) const SizedBox(width: gap),
+                SizedBox(
+                  width: cardWidth,
+                  child: _tile(
+                    entries[i],
+                    compact,
+                    play,
+                    collection,
+                    i,
+                    entries.length,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    },
+  );
+
+  Widget _tile(
+    PlaylistEntry entry,
+    bool compact,
+    ValueChanged<PlaylistEntry> play,
+    String? collection,
+    int index,
+    int count,
+  ) {
+    final selected = _same(entry, _current);
+    final video = selected ? entry.withStatsFrom(_current!) : entry;
+    return PlaybackTile(
+      video: video,
+      compact: compact,
+      selected: selected,
+      onPlay: () => play(video),
+      onChannel: () => openChannel(video: video),
+      menu: _menu(video, collection, index, count),
     );
   }
 
@@ -928,7 +1143,7 @@ class PlaybackPageState extends State<PlaybackPage> {
           if (explore) ...[
             const SizedBox(height: 8),
             Text(
-              '검색어나 유튜브 링크, 재생목록 주소를 입력하세요.',
+              '검색어, 영상·재생목록 링크 또는 채널 @핸들을 입력하세요.',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodySmall,
             ),
@@ -981,6 +1196,17 @@ class PlaybackPageState extends State<PlaybackPage> {
       constraints: const BoxConstraints(minWidth: 200, maxWidth: 260),
       onSelected: (action) => action(),
       itemBuilder: (_) => [
+        item(
+          Icons.account_circle_outlined,
+          '채널 보기',
+          () => openChannel(video: video),
+        ),
+        if (_library.loaded && video.channel != null)
+          item(
+            Icons.subscriptions_outlined,
+            _library.subscribed(video.channelId!) ? '구독 취소' : '구독',
+            () => _library.toggleSubscription(video.channel!),
+          ),
         item(
           Icons.download_outlined,
           '다운로드로 보내기',

@@ -117,4 +117,31 @@ void main() {
     expect(await refused, url);
     expect((await _get('http://127.0.0.1:${Uri.parse(url).port}/nope')).$1, HttpStatus.notFound);
   });
+
+  test('일시적인 403은 같은 범위로 재시도하고 범위 오류는 만료로 알리지 않는다', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final seen = <String?>[];
+    server.listen((request) async {
+      seen.add(request.headers.value('range'));
+      final response = request.response;
+      if (seen.length == 1) {
+        response.statusCode = 403;
+      } else if (seen.length == 2) {
+        response.contentLength = 5;
+        response.add([1, 2, 3, 4, 5]);
+      } else {
+        response.statusCode = 416;
+      }
+      await response.close();
+    });
+    final refused = <String>[];
+    final sub = proxy.refused.listen(refused.add);
+    addTearDown(sub.cancel);
+    final url = proxy.register('http://127.0.0.1:${server.port}/audio');
+    expect((await _get(url, range: 'bytes=1-3')).$3, [2, 3, 4]);
+    expect(seen, ['bytes=1-3', 'bytes=1-3']);
+    expect((await _get(url, range: 'bytes=10-')).$1, 416);
+    expect(refused, isEmpty);
+  });
 }

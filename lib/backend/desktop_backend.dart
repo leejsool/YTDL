@@ -396,6 +396,8 @@ class DesktopBackend extends Backend {
         '$limit',
         '--extractor-args',
         'youtube:skip=hls',
+        '--extractor-args',
+        'youtubetab:approximate_date',
         '--dump-single-json',
         url,
       ],

@@ -167,6 +167,17 @@ String? pickPreviewAudioUrl(List<dynamic>? formats, [List<dynamic>? requestedFor
   return candidates.first['url'].toString();
 }
 
+/// 재시도할 때 더빙 언어가 바뀌지 않게 처음 선택한 트랙과 같은 언어로 한정한다.
+String? pickAlternateAudioUrl(List<dynamic>? formats, String? primary) {
+  if (primary == null || formats == null) return null;
+  final tracks = formats.whereType<Map<String, dynamic>>();
+  final selected = tracks.where((f) => f['url'] == primary).firstOrNull;
+  if (selected == null) return null;
+  final others = tracks.where((f) =>
+      f['url'] != primary && f['language'] == selected['language']).toList();
+  return pickAudioUrlByCodec(others, 'mp4a') ?? pickAudioUrlByCodec(others, 'opus');
+}
+
 /// [codec] ('mp4a' 또는 'opus') 로 된 소리 전용 스트림 중 가장 좋은 것의 주소. 없으면 null.
 /// 그 형식으로 저장할 때 다시 인코딩하지 않고 그대로 담으려고 쓴다(빠르고 음질 손실이 없다).
 /// 원래 언어 소리를 먼저, 그 안에서는 비트레이트가 높은 쪽을 고른다(yt-dlp 의 bestaudio 와 같은 기준).

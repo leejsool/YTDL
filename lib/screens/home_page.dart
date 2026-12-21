@@ -25,12 +25,14 @@ import '../widgets/search_results_panel.dart';
 import '../widgets/sliding_choice.dart';
 import '../widgets/trim_selector.dart';
 import '../widgets/pill_button.dart';
+import '../widgets/video_metadata.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({
     super.key,
     required this.catalog,
     required this.onPlay,
+    this.onChannel,
     required this.recent,
     required this.editController,
     required this.videoController,
@@ -38,6 +40,7 @@ class HomePage extends StatefulWidget {
     required this.settings,
     required this.queue,
     this.onOpenQueue,
+    this.onSharedInput,
     this.active = true,
   });
 
@@ -45,13 +48,19 @@ class HomePage extends StatefulWidget {
   final bool active;
 
   final VideoCatalog catalog;
-  final ValueChanged<PlaylistEntry> onPlay;
+  final void Function(
+    PlaylistEntry, {
+    SearchResults? results,
+    PlaylistInfo? playlist,
+  }) onPlay;
+  final ValueChanged<PlaylistEntry>? onChannel;
 
   /// 대기열에 담으면 여기서 순서대로 받는다.
   final DownloadQueue queue;
 
   /// "대기열 보기" 를 누르면 대기열 탭으로 이동한다.
   final VoidCallback? onOpenQueue;
+  final VoidCallback? onSharedInput;
 
   /// 받은 음원을 최근 목록에 올리고, "편집하기"로 편집 탭에 넘기는 데 쓴다.
   final RecentStore recent;
@@ -143,7 +152,7 @@ class HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    _b.onSharedText = _acceptUrl;
+    _b.onSharedText = _acceptSharedInput;
     widget.settings.addListener(_onSettings);
     _setup();
     unawaited(_readStartupInput());
@@ -208,7 +217,7 @@ class HomePageState extends State<HomePage> {
       final shared = await _b.takeInitialSharedText();
       if (!mounted || _urlCtl.text.isNotEmpty) return;
       if (shared != null) {
-        _acceptUrl(shared);
+        _acceptSharedInput(shared);
         return;
       }
     } catch (_) {
@@ -222,6 +231,11 @@ class HomePageState extends State<HomePage> {
     } catch (_) {
       // 클립보드 접근이 막혀 있어도 앱은 그대로 쓸 수 있다.
     }
+  }
+
+  void _acceptSharedInput(String text) {
+    widget.onSharedInput?.call();
+    _acceptUrl(text);
   }
 
   String _msg(Object e) => e.toString().replaceFirst('Exception: ', '');
@@ -882,7 +896,7 @@ class HomePageState extends State<HomePage> {
           playlist: _playlist!,
           settings: widget.settings,
           onAdd: _enqueuePlaylist,
-          onPlay: widget.onPlay,
+          onPlay: (entry) => widget.onPlay(entry, playlist: _playlist),
         ),
       ],
       if (_showResults) ...[
@@ -894,7 +908,8 @@ class HomePageState extends State<HomePage> {
           wide: wide,
           loadingMore: identical(_loadingMoreFor, _search),
           onOpen: _openResult,
-          onPlay: widget.onPlay,
+          onPlay: (entry) => widget.onPlay(entry, results: _search),
+          onChannel: widget.onChannel,
           onAdd: _enqueueResult,
           onMore: _searchMore,
         ),
@@ -1103,6 +1118,9 @@ class HomePageState extends State<HomePage> {
     bool wide, {
     bool loading = false,
   }) {
+    final entry = info.asEntry(
+      fallback: _search?.entries.where((e) => e.id == info.id).firstOrNull,
+    );
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     // 그림이 아직 없거나 오는 중일 때는 검은색 · 회색 사선 무늬(로딩 중 표시).
@@ -1136,7 +1154,7 @@ class HomePageState extends State<HomePage> {
                 child: Material(
                   type: MaterialType.transparency,
                   child: InkWell(
-                    onTap: () => widget.onPlay(info.entry),
+                    onTap: () => widget.onPlay(entry, results: _search),
                     child: Center(
                       child: DecoratedBox(
                         decoration: const BoxDecoration(
@@ -1200,17 +1218,11 @@ class HomePageState extends State<HomePage> {
                 (wide ? theme.textTheme.titleLarge : theme.textTheme.titleSmall)
                     ?.copyWith(fontWeight: FontWeight.w800),
           ),
-          if (info.uploader.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Text(
-              info.uploader,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: colors.onSurfaceVariant,
-              ),
-            ),
-          ],
+          const SizedBox(height: 4),
+          VideoMetadata(
+            video: entry,
+            onChannel: () => widget.onChannel?.call(entry),
+          ),
         ],
       ),
     );

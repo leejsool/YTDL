@@ -7,22 +7,9 @@ import '../util/time_format.dart';
 import 'edit_media_icon.dart';
 import 'loading_stripes.dart';
 import 'pill_button.dart';
+import 'video_metadata.dart';
 
-/// 조회수를 유튜브처럼 짧게 적는다(1234 → 1.2천, 187만, 1.1억).
-String formatViews(int n) {
-  String short(double v, String unit) {
-    // 10 보다 작을 때만 소수 한 자리. 반올림하지 않고 버린다(9.99만 → 9.9만).
-    final s = v < 10
-        ? ((v * 10).floor() / 10).toStringAsFixed(1).replaceFirst('.0', '')
-        : v.floor().toString();
-    return '$s$unit';
-  }
-
-  if (n >= 100000000) return short(n / 100000000, '억');
-  if (n >= 10000) return short(n / 10000, '만');
-  if (n >= 1000) return short(n / 1000, '천');
-  return '$n';
-}
+export '../util/video_metadata.dart' show formatViews;
 
 /// 유튜브 검색 결과 목록. 썸네일·제목을 보고 고른다.
 /// - 줄을 누르면 그 영상을 열어 형식·구간·음량을 정해서 받는다.
@@ -38,12 +25,14 @@ class SearchResultsPanel extends StatelessWidget {
     required this.onOpen,
     required this.onAdd,
     required this.onPlay,
+    this.onChannel,
     required this.onMore,
   });
 
   final SearchResults results;
   final AppSettings settings;
   final ValueChanged<PlaylistEntry> onPlay;
+  final ValueChanged<PlaylistEntry>? onChannel;
   final DownloadQueue queue;
   final bool wide;
   final bool loadingMore;
@@ -161,17 +150,10 @@ class SearchResultsPanel extends StatelessWidget {
                             ?.copyWith(fontWeight: FontWeight.w700),
                   ),
                   const SizedBox(height: 3),
-                  Text(
-                    [
-                      if (e.uploader.isNotEmpty) e.uploader,
-                      if (e.viewCount != null)
-                        '조회수 ${formatViews(e.viewCount!)}회',
-                    ].join(' · '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
+                  VideoMetadata(
+                    video: e,
+                    onChannel: () => onChannel?.call(e),
+                    showAvatar: true,
                   ),
                   if (!wide) ...[const SizedBox(height: 6), buttons],
                 ],

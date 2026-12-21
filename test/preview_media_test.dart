@@ -44,6 +44,20 @@ Map<String, dynamic> _video(String id, String codec, int height, {double fps = 3
     };
 
 void main() {
+  test('재생 소리 대체 주소는 원래 언어를 유지한다', () {
+    Map<String, dynamic> audio(String url, String lang, String codec) => {
+      'url': url, 'protocol': 'https', 'language': lang, 'acodec': codec,
+      'vcodec': 'none',
+    };
+    final tracks = [
+      audio('one', 'ko', 'opus'),
+      audio('dub', 'en', 'mp4a.40.2'),
+      audio('two', 'ko', 'mp4a.40.2'),
+    ];
+    expect(pickAlternateAudioUrl(tracks, 'one'), 'two');
+    expect(pickAlternateAudioUrl(tracks, 'dub'), isNull);
+  });
+
   group('Storyboard', () {
     // 실제 영상(10분 35초)의 sb1: 5x5 칸, 124초짜리 5장 + 14.9초짜리 1장(3칸)
     final formats = [

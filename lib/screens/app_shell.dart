@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../backend/backend.dart';
 import '../models.dart';
@@ -47,16 +49,29 @@ class _AppShellState extends State<AppShell> {
   final _home = GlobalKey<HomePageState>();
   final _playback = GlobalKey<PlaybackPageState>();
 
-  void _play(PlaylistEntry entry) {
+  void _play(
+    PlaylistEntry entry, {
+    SearchResults? results,
+    PlaylistInfo? playlist,
+  }) {
     FocusManager.instance.primaryFocus?.unfocus();
-    setState(() => _index = _tabPlay);
-    _playback.currentState!.open(entry);
+    _selectTab(_tabPlay);
+    _playback.currentState!.openFromDownload(
+      entry,
+      results: results,
+      playlist: playlist,
+    );
+  }
+
+  void _showChannel(PlaylistEntry entry) {
+    _selectTab(_tabPlay);
+    _playback.currentState!.openChannel(video: entry);
   }
 
   void _download(PlaylistEntry entry) {
     FocusManager.instance.primaryFocus?.unfocus();
     if (_home.currentState!.openDownload(entry)) {
-      setState(() => _index = _tabHome);
+      _selectTab(_tabHome);
     }
   }
 
@@ -68,13 +83,46 @@ class _AppShellState extends State<AppShell> {
   static const _tabVideo = 4;
   static const _tabOptions = 5;
 
+  static const _tabKey = 'lastTab';
   int _index = _tabHome;
+  bool _restored = false;
+  Future<void> _writes = Future.value();
+
+  Future<void> _restoreTab() async {
+    int? saved;
+    try {
+      saved = (await SharedPreferences.getInstance()).getInt(_tabKey);
+    } catch (_) {
+      // 설정이 없거나 손상되면 기본 탭으로 시작한다.
+    }
+    if (!mounted) return;
+    setState(() {
+      if (saved != null && saved >= _tabPlay && saved <= _tabOptions) {
+        _index = saved;
+      }
+      _restored = true;
+    });
+  }
+
+  void _selectTab(int index) {
+    if (_index == index) return;
+    setState(() => _index = index);
+    _writes = _writes.then((_) async {
+      try {
+        await (await SharedPreferences.getInstance()).setInt(_tabKey, index);
+      } catch (_) {
+        // 저장에 실패해도 탭 전환은 계속 사용할 수 있다.
+      }
+    });
+  }
+
   int _seenRequests = 0;
   int _seenVideoRequests = 0;
 
   @override
   void initState() {
     super.initState();
+    unawaited(_restoreTab());
     _recent.load();
     _videoRecent.load();
     _settings.load();
@@ -99,7 +147,7 @@ class _AppShellState extends State<AppShell> {
   void _onEdit() {
     if (_edit.openRequests != _seenRequests) {
       _seenRequests = _edit.openRequests;
-      if (mounted) setState(() => _index = _tabAudio);
+      if (mounted) _selectTab(_tabAudio);
     }
   }
 
@@ -107,12 +155,13 @@ class _AppShellState extends State<AppShell> {
   void _onVideoEdit() {
     if (_videoEdit.openRequests != _seenVideoRequests) {
       _seenVideoRequests = _videoEdit.openRequests;
-      if (mounted) setState(() => _index = _tabVideo);
+      if (mounted) _selectTab(_tabVideo);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (!_restored) return const Scaffold();
     final wide = MediaQuery.sizeOf(context).width >= 720;
     final scheme = Theme.of(context).colorScheme;
     final body = IndexedStack(
@@ -129,13 +178,15 @@ class _AppShellState extends State<AppShell> {
           key: _home,
           catalog: _catalog,
           onPlay: _play,
+          onChannel: _showChannel,
           recent: _recent,
           editController: _edit,
           videoController: _videoEdit,
           videoRecent: _videoRecent,
           settings: _settings,
           queue: _queue,
-          onOpenQueue: () => setState(() => _index = _tabQueue),
+          onOpenQueue: () => _selectTab(_tabQueue),
+          onSharedInput: () => _selectTab(_tabHome),
           active: _index == _tabHome,
         ),
         QueuePage(
@@ -236,7 +287,7 @@ class _AppShellState extends State<AppShell> {
                             Padding(
                               padding: const EdgeInsets.only(bottom: 6),
                               child: TextButton.icon(
-                                onPressed: () => setState(() => _index = i),
+                                onPressed: () => _selectTab(i),
                                 style: TextButton.styleFrom(
                                   foregroundColor: i == _index
                                       ? Colors.white
@@ -278,7 +329,7 @@ class _AppShellState extends State<AppShell> {
               backgroundColor: scheme.surface,
               indicatorColor: scheme.secondaryContainer,
               selectedIndex: _index,
-              onDestinationSelected: (i) => setState(() => _index = i),
+              onDestinationSelected: _selectTab,
               destinations: destinations,
             ),
     );

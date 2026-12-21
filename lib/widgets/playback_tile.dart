@@ -2,7 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../models.dart';
 import '../util/time_format.dart';
-import 'search_results_panel.dart' show formatViews;
+import 'channel_avatar.dart';
+import 'video_metadata.dart';
 
 class PlaybackTile extends StatelessWidget {
   const PlaybackTile({
@@ -11,6 +12,7 @@ class PlaybackTile extends StatelessWidget {
     required this.compact,
     required this.selected,
     required this.onPlay,
+    this.onChannel,
     required this.menu,
   });
 
@@ -18,6 +20,7 @@ class PlaybackTile extends StatelessWidget {
   final bool compact;
   final bool selected;
   final VoidCallback onPlay;
+  final VoidCallback? onChannel;
   final Widget menu;
 
   @override
@@ -80,16 +83,10 @@ class PlaybackTile extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (!compact && video.uploader.isNotEmpty) ...[
-          CircleAvatar(
-            radius: 17,
-            backgroundColor: colors.secondaryContainer,
-            child: Text(
-              video.uploader.characters.first,
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: colors.primary,
-              ),
-            ),
+          InkWell(
+            onTap: onChannel,
+            customBorder: const CircleBorder(),
+            child: ChannelAvatar(video: video),
           ),
           const SizedBox(width: 10),
         ],
@@ -113,17 +110,11 @@ class PlaybackTile extends StatelessWidget {
                         ),
               ),
               const SizedBox(height: 4),
-              Text(
-                [
-                  if (video.uploader.isNotEmpty) video.uploader,
-                  if (video.viewCount != null)
-                    '조회수 ${formatViews(video.viewCount!)}회',
-                ].join(' · '),
-                maxLines: compact ? 2 : 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colors.onSurfaceVariant,
-                ),
+              VideoMetadata(
+                video: video,
+                onChannel: onChannel,
+                stacked: compact,
+                showAvatar: compact,
               ),
             ],
           ),
