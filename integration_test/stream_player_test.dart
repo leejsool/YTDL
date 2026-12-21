@@ -371,7 +371,9 @@ void main() {
     await tester.tap(find.byTooltip('앱에서 바로 보기').first, warnIfMissed: false);
     await waitFor(
       tester,
-      () => player != null && !identical(player, first) && player!.state.playing,
+      () => player != null && !identical(player, first) && player!.state.playing &&
+          player!.state.position > const Duration(seconds: 1) &&
+          (player!.state.audioParams.sampleRate ?? 0) > 0,
       what: '영화관 모드에서 다시 재생',
     );
     await tester.pump(const Duration(milliseconds: 400));
@@ -381,6 +383,8 @@ void main() {
 
     // 기본 보기로 돌려 두고 닫는다(설정에 남지 않게).
     await hover();
+    await waitFor(tester, () => find.byTooltip('기본 보기').evaluate().isNotEmpty,
+        what: '영화관 모드에서 다시 연 뒤 조작 막대 표시');
     await tester.tap(find.byTooltip('기본 보기'));
     await tester.pump(const Duration(milliseconds: 600));
     await tester.tap(find.text('닫기'));
