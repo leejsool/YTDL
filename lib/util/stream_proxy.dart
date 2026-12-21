@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'youtube_http.dart';
+
 /// 앱 안에서 영상을 볼 때 플레이어(mpv)가 유튜브 스트림을 직접 읽지 않고 거쳐 가는 작은 중계 서버(127.0.0.1).
 ///
 /// mpv 는 스트림을 연결 하나로 길게 읽는데, 유튜브는 그런 연결을 실시간 속도로 묶거나 중간에 끊는다.
@@ -35,9 +37,6 @@ class StreamProxy {
 
   /// mpv 쪽으로 이만큼 보낼 때마다 다 받아 갈 때까지 기다린다(요청 하나가 메모리에 쌓아 두는 양의 한도).
   static const _flushEvery = 1024 * 1024;
-
-  static const _userAgent =
-      'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36';
 
   /// [url] 을 이 서버를 거쳐 읽는 주소로 바꾼다.
   String register(String url) {
@@ -208,7 +207,7 @@ class StreamProxy {
     final req = await client.getUrl(url);
     req.headers
       ..set(HttpHeaders.rangeHeader, 'bytes=$from-$to')
-      ..set(HttpHeaders.userAgentHeader, _userAgent);
+      ..set(HttpHeaders.userAgentHeader, youtubeStreamAgent);
     final res = await req.close().timeout(const Duration(seconds: 20));
     debugLog?.call(
       '유튜브 itag=${url.queryParameters['itag']} bytes=$from-$to -> ${res.statusCode} '

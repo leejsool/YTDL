@@ -1,13 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:isolate';
 
 import '../models.dart';
+import 'youtube_http.dart';
 import 'youtube_search.dart';
 import 'youtube_url.dart';
 
-typedef CommentCursor = ({String version, String token});
+typedef CommentCursor = InnertubeCursor;
 typedef WatchDetails = ({
   String? icon,
   CommentCursor? comments,
@@ -22,45 +22,11 @@ typedef VideoComment = ({
 });
 typedef CommentPage = ({List<VideoComment> items, CommentCursor? next});
 
-Future<String> _request(Uri uri, [CommentCursor? cursor]) async {
-  final client = HttpClient()..userAgent = youtubeWebAgent;
-  Future<String> load() async {
-    final request = cursor == null
-        ? await client.getUrl(uri)
-        : await client.postUrl(uri);
-    if (cursor != null) {
-      request.headers.contentType = ContentType.json;
-      request.write(
-        jsonEncode({
-          'context': {
-            'client': {
-              'clientName': 'WEB',
-              'clientVersion': cursor.version,
-              'hl': 'ko',
-            },
-          },
-          'continuation': cursor.token,
-        }),
-      );
-    }
-    final response = await request.close();
-    if (response.statusCode != HttpStatus.ok) {
-      throw HttpException('HTTP ${response.statusCode}');
-    }
-    final body = StringBuffer();
-    await for (final part in response.transform(utf8.decoder)) {
-      body.write(part);
-      if (body.length > 5 * 1024 * 1024) throw const FormatException();
-    }
-    return body.toString();
-  }
-
-  try {
-    return await load().timeout(const Duration(seconds: 10));
-  } finally {
-    client.close(force: true);
-  }
-}
+Future<String> _request(Uri uri, [CommentCursor? cursor]) => youtubeText(
+  uri,
+  continuation: cursor,
+  timeout: const Duration(seconds: 10),
+);
 
 // 채널 사진과 댓글 시작점은 같은 공개 페이지에 있다. HTML 원문은 보관하지 않는다.
 final _pages = <String, ({DateTime created, Future<WatchDetails> result})>{};
@@ -95,11 +61,8 @@ String? _token(Map item) {
 }
 
 WatchDetails parseWatchDetails(String html) {
-  final start = RegExp(r'var ytInitialData\s*=\s*').firstMatch(html)?.end;
-  if (start == null) throw const FormatException();
-  final end = html.indexOf(';</script>', start);
-  if (end < 0) throw const FormatException();
-  final data = jsonDecode(html.substring(start, end));
+  final data = ytInitialData(html);
+  if (data is! Map) throw const FormatException('ytInitialData 없음');
   final watch = data['contents']?['twoColumnWatchNextResults'];
   final contents = watch?['results']?['results']?['contents'];
   if (contents is! List) throw const FormatException();
@@ -117,9 +80,7 @@ WatchDetails parseWatchDetails(String html) {
     for (final item in (section['contents'] as List).whereType<Map>()) {
       final token = _token(item);
       if (token == null) continue;
-      final version = RegExp(r'"INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"')
-          .firstMatch(html)
-          ?.group(1);
+      final version = innertubeClientVersion(html);
       if (version == null) throw const FormatException();
       cursor = (token: token, version: version);
       break;
@@ -137,10 +98,7 @@ WatchDetails parseWatchDetails(String html) {
 Future<CommentPage> fetchComments(String id, CommentCursor? cursor) async {
   final page = cursor ?? (await watchDetails(id)).comments;
   if (page == null) return (items: <VideoComment>[], next: null);
-  final json = await _request(
-    Uri.https('www.youtube.com', '/youtubei/v1/next', {'prettyPrint': 'false'}),
-    page,
-  );
+  final json = await _request(innertubeUri('next'), page);
   return Isolate.run(() => parseComments(json, page));
 }
 

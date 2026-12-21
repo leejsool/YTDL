@@ -1,30 +1,25 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import '../models.dart';
 import 'oembed.dart';
+import 'youtube_http.dart';
 import 'youtube_url.dart';
 
 /// 공개 영상 페이지에서 제목과 길이만 먼저 읽는다. 실패하면 상세 조회에 맡긴다.
 Future<MediaInfo?> fetchWatchInfo(String url) async {
   final id = youtubeVideoId(url);
   if (id == null) return null;
-  final client = HttpClient();
-  Future<MediaInfo?> load() async {
-    final uri = Uri.https('www.youtube.com', '/watch', {'v': id});
-    final request = await client.getUrl(uri);
-    final response = await request.close();
-    if (response.statusCode != HttpStatus.ok) return null;
-    return readWatchInfo(response.transform(utf8.decoder), url);
-  }
-
   try {
-    return await load().timeout(const Duration(seconds: 3));
+    return await youtubeResponse(
+      Uri.https('www.youtube.com', '/watch', {'v': id}),
+      (response) => readWatchInfo(response.transform(utf8.decoder), url),
+      timeout: const Duration(seconds: 3),
+      // 이 요청은 원래 기본 User-Agent 로 읽어 왔다(가볍고 videoDetails 가 앞쪽에 온다).
+      userAgent: null,
+    );
   } catch (_) {
     return null;
-  } finally {
-    client.close(force: true);
   }
 }
 

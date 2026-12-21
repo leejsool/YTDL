@@ -1,66 +1,36 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:isolate';
 
 import '../models.dart';
 import 'time_format.dart';
 import 'video_metadata.dart';
+import 'youtube_http.dart';
 import 'youtube_url.dart';
 
-typedef SearchCursor = ({String version, String token});
+typedef SearchCursor = InnertubeCursor;
 typedef SearchPage = ({List<PlaylistEntry> entries, SearchCursor? next});
 
 /// 첫 화면은 공개 검색 페이지, 이후에는 그 페이지가 지정한 다음 결과만 읽는다.
 /// 직접 검색하거나 사용자가 추천을 열었을 때 호출한다.
+/// 2초 안에 못 읽으면 null 을 돌려주고, 부르는 쪽이 yt-dlp 검색으로 넘어간다.
 Future<SearchPage?> fetchSearchPage(String query, SearchCursor? cursor) async {
-  final client = HttpClient()..userAgent = youtubeWebAgent;
-  Future<SearchPage?> load() async {
-    final HttpClientRequest request;
-    if (cursor == null) {
-      request = await client.getUrl(
-        Uri.https('www.youtube.com', '/results', {
-          'search_query': query,
-          'sp': 'EgIQAQ%3D%3D', // 동영상 필터 (검색 페이지에서 한 번 더 인코딩)
-          'hl': 'ko',
-        }),
-      );
-    } else {
-      request = await client.postUrl(
-        Uri.https('www.youtube.com', '/youtubei/v1/search', {
-          'prettyPrint': 'false',
-        }),
-      );
-      request.headers.contentType = ContentType.json;
-      request.write(
-        jsonEncode({
-          'context': {
-            'client': {
-              'clientName': 'WEB',
-              'clientVersion': cursor.version,
-              'hl': 'ko',
-            },
-          },
-          'continuation': cursor.token,
-        }),
-      );
-    }
-    final response = await request.close();
-    if (response.statusCode != HttpStatus.ok) return null;
-    final body = StringBuffer();
-    await for (final chunk in response.transform(utf8.decoder)) {
-      body.write(chunk);
-      if (body.length > 3 * 1024 * 1024) return null;
-    }
-    return _parseOffThread(body.toString(), cursor?.version);
-  }
-
   try {
-    return await load().timeout(const Duration(seconds: 2));
+    final body = await youtubeText(
+      cursor == null
+          ? Uri.https('www.youtube.com', '/results', {
+              'search_query': query,
+              'sp': 'EgIQAQ%3D%3D', // 동영상 필터 (검색 페이지에서 한 번 더 인코딩)
+              'hl': 'ko',
+            })
+          : innertubeUri('search'),
+      continuation: cursor,
+      timeout: const Duration(seconds: 2),
+      maxChars: 3 * 1024 * 1024,
+    );
+    return await _parseOffThread(body, cursor?.version);
   } catch (_) {
-    // 잘린 응답이나 예상과 다른 JSON 타입도 기존 검색으로 넘긴다.
+    // 실패 응답, 잘린 응답, 예상과 다른 JSON 타입도 기존 검색으로 넘긴다.
     return null;
-  } finally {
-    client.close(force: true);
   }
 }
 
@@ -72,15 +42,9 @@ Future<SearchPage?> _parseOffThread(String body, String? version) =>
 SearchPage? parseSearchPage(String body, {String? version}) {
   final List sections;
   if (version == null) {
-    final start = RegExp(r'var ytInitialData\s*=\s*').firstMatch(body)?.end;
-    if (start == null) return null;
-    final end = body.indexOf(';</script>', start);
-    if (end < 0) return null;
-    version = RegExp(r'"INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"')
-        .firstMatch(body)
-        ?.group(1);
-    final data = jsonDecode(body.substring(start, end));
+    final data = ytInitialData(body);
     if (data is! Map) return null;
+    version = innertubeClientVersion(body);
     final search = data['contents']?['twoColumnSearchResultsRenderer'];
     final items =
         search?['primaryContents']?['sectionListRenderer']?['contents'];

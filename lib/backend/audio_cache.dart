@@ -3,6 +3,7 @@ import 'dart:io';
 
 import '../util/names.dart';
 import '../util/oembed.dart';
+import '../util/youtube_http.dart';
 
 /// yt-dlp 로 [url] 의 소리 전체를 받아 파일 경로를 돌려준다(스트림 주소로 못 받을 때 쓴다).
 typedef YtDlpAudioFetch = Future<String> Function(String url);
@@ -31,9 +32,6 @@ class AudioCache {
   /// 나눠 받을 때 한 번에 요청하는 크기(테스트에서는 작게 바꾼다).
   final int chunkBytes;
   static const defaultChunkBytes = 10 * 1024 * 1024;
-
-  static const _userAgent =
-      'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36';
 
   /// '영상 주소|스트림 번호' → 받는 중이거나 받아 둔 파일.
   final Map<String, Future<String>> _full = {};
@@ -150,7 +148,7 @@ class AudioCache {
         final req = await client.getUrl(uri);
         req.headers
           ..set(HttpHeaders.rangeHeader, 'bytes=$pos-${pos + chunkBytes - 1}')
-          ..set(HttpHeaders.userAgentHeader, _userAgent);
+          ..set(HttpHeaders.userAgentHeader, youtubeStreamAgent);
         final res = await req.close().timeout(const Duration(seconds: 30));
         if (res.statusCode != 206 && res.statusCode != 200) {
           await res.drain<void>();

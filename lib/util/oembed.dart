@@ -1,27 +1,25 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import '../models.dart';
+import 'youtube_http.dart';
 
 /// 유튜브가 공개하는 간단 정보(oEmbed)로 제목·채널·썸네일만 아주 빨리(0.3초 안팎) 가져온다.
 /// yt-dlp 의 전체 조회(3~5초)가 끝나기 전에 화면에 먼저 보여 주는 용도이며, 길이·화질 정보는 없다.
 /// 실패하거나 느리면 null (그때는 기다리면 된다).
 Future<MediaInfo?> fetchQuickInfo(String url) async {
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
   try {
     final id = youtubeVideoId(url);
     final uri = Uri.https('www.youtube.com', '/oembed', {
       'url': id == null ? url : 'https://www.youtube.com/watch?v=$id',
       'format': 'json',
     });
-    final req = await client.getUrl(uri).timeout(const Duration(seconds: 3));
-    final res = await req.close().timeout(const Duration(seconds: 3));
-    if (res.statusCode != 200) return null;
-    final body = await res
-        .transform(utf8.decoder)
-        .join()
-        .timeout(const Duration(seconds: 3));
+    final body = await youtubeText(
+      uri,
+      timeout: const Duration(seconds: 3),
+      maxChars: 64 * 1024,
+      userAgent: null, // oEmbed 는 기본 User-Agent 로도 같은 응답을 준다
+    );
     final j = jsonDecode(body) as Map<String, dynamic>;
     final title = (j['title'] ?? '').toString();
     if (title.isEmpty) return null;
@@ -35,8 +33,6 @@ Future<MediaInfo?> fetchQuickInfo(String url) async {
     );
   } catch (_) {
     return null;
-  } finally {
-    client.close(force: true);
   }
 }
 
