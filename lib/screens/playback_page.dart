@@ -1,31 +1,20 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../models.dart';
 import '../state/playback_library.dart';
 import '../state/settings.dart';
 import '../state/video_catalog.dart';
-import '../theme.dart';
 import '../util/youtube_comments.dart';
 import '../util/youtube_url.dart';
-import '../widgets/channel_avatar.dart';
-import '../widgets/video_comments.dart';
-import '../widgets/video_metadata.dart';
 import '../widgets/discovery_sliver.dart';
 import '../widgets/playback_tile.dart';
-import '../widgets/stream_player.dart';
-
-enum _Section {
-  browse,
-  recommendations,
-  subscriptions,
-  favorites,
-  later,
-  playlists,
-}
+import '../widgets/video_comments.dart';
+import 'playback/library_dialogs.dart';
+import 'playback/playback_header.dart';
+import 'playback/video_list.dart';
+import 'playback/watch_panel.dart';
 
 class PlaybackPage extends StatefulWidget {
   const PlaybackPage({
@@ -53,7 +42,7 @@ class PlaybackPageState extends State<PlaybackPage> {
   final _browseStart = GlobalKey();
   final _browseKey = GlobalKey();
   ChannelTarget? _channel;
-  _Section _section = _Section.browse;
+  PlaybackSection _section = PlaybackSection.browse;
   String? _list;
   SearchResults? _results;
   PlaylistInfo? _remote;
@@ -77,12 +66,12 @@ class PlaybackPageState extends State<PlaybackPage> {
       : _library.entries(_playingList!);
 
   String? get _collection => switch (_section) {
-    _Section.browse ||
-    _Section.recommendations ||
-    _Section.subscriptions => null,
-    _Section.favorites => PlaybackLibrary.favorites,
-    _Section.later => PlaybackLibrary.later,
-    _Section.playlists => _list,
+    PlaybackSection.browse ||
+    PlaybackSection.recommendations ||
+    PlaybackSection.subscriptions => null,
+    PlaybackSection.favorites => PlaybackLibrary.favorites,
+    PlaybackSection.later => PlaybackLibrary.later,
+    PlaybackSection.playlists => _list,
   };
 
   @override
@@ -114,7 +103,7 @@ class PlaybackPageState extends State<PlaybackPage> {
     });
   }
 
-  void _select(_Section section, [String? list]) {
+  void _select(PlaybackSection section, [String? list]) {
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _channel = null;
@@ -149,28 +138,12 @@ class PlaybackPageState extends State<PlaybackPage> {
     _searchError = null;
     _loading = _more = false;
     _query.clear();
-    _select(_Section.browse);
+    _select(PlaybackSection.browse);
   }
 
   Future<void> _clearHistory() async {
-    final clear = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('시청 기록 삭제'),
-        content: const Text('이 기기의 최근 재생 기록을 모두 지울까요? 추천도 초기화돼요.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('취소'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('삭제'),
-          ),
-        ],
-      ),
-    );
-    if (mounted && clear == true) _library.clearHistory();
+    final clear = await confirmClearHistory(context);
+    if (mounted && clear) _library.clearHistory();
   }
 
   // 세로 배치에서는 플레이어가 화면을 채워도 고른 목록이 바로 보이게 한다.
@@ -190,7 +163,7 @@ class PlaybackPageState extends State<PlaybackPage> {
       return;
     }
     final url = linkFromInput(input);
-    _select(_Section.browse);
+    _select(PlaybackSection.browse);
     final gen = ++_searchGen;
     setState(() {
       _results = null;
@@ -229,7 +202,9 @@ class PlaybackPageState extends State<PlaybackPage> {
     } finally {
       if (mounted && gen == _searchGen) {
         setState(() => _loading = false);
-        if (_section == _Section.browse && _channel == null) _revealList();
+        if (_section == PlaybackSection.browse && _channel == null) {
+          _revealList();
+        }
       }
     }
   }
@@ -271,7 +246,7 @@ class PlaybackPageState extends State<PlaybackPage> {
     _loading = _more = false;
     _searchError = null;
     _channel = null;
-    _section = _Section.browse;
+    _section = PlaybackSection.browse;
     _list = null;
     _results = results;
     _remote = playlist;
@@ -329,109 +304,23 @@ class PlaybackPageState extends State<PlaybackPage> {
   }
 
   Future<void> _newList([PlaylistEntry? video]) async {
-    String name = '';
-    String? error;
-    final result = await showDialog<String>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, update) {
-          void submit() {
-            if (name.isEmpty || _library.hasList(name)) {
-              update(
-                () => error = name.isEmpty ? '이름을 입력해 주세요.' : '이미 사용 중인 이름이에요.',
-              );
-              return;
-            }
-            Navigator.pop(context, name);
-          }
-
-          return AlertDialog(
-            title: const Text('새 재생목록'),
-            content: TextField(
-              autofocus: true,
-              maxLength: 60,
-              decoration: InputDecoration(
-                labelText: '재생목록 이름',
-                errorText: error,
-              ),
-              onChanged: (value) => name = value.trim(),
-              onSubmitted: (_) => submit(),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('취소'),
-              ),
-              FilledButton(onPressed: submit, child: const Text('만들기')),
-            ],
-          );
-        },
-      ),
-    );
+    final result = await askNewListName(context, _library);
     if (mounted && result != null && _library.create(result, first: video)) {
-      _select(_Section.playlists, result);
+      _select(PlaybackSection.playlists, result);
     }
   }
 
   Future<void> _deleteList(String name) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('재생목록 삭제'),
-        content: Text('‘$name’ 목록을 삭제할까요?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('취소'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('삭제'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || confirmed != true) return;
+    final confirmed = await confirmDeleteList(context, name);
+    if (!mounted || !confirmed) return;
     if (_playingList == name) _playingList = null;
     _library.delete(name);
-    _select(_Section.playlists);
+    _select(PlaybackSection.playlists);
   }
 
   Future<void> _saveToList(PlaylistEntry video) async {
-    final create = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('재생목록에 저장'),
-        scrollable: true,
-        content: ListenableBuilder(
-          listenable: _library,
-          builder: (context, _) => Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final name in _library.playlists)
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: _library.contains(name, video),
-                  title: Text(name),
-                  onChanged: (_) => _library.toggle(name, video),
-                ),
-              TextButton.icon(
-                onPressed: () => Navigator.pop(context, true),
-                icon: const Icon(Icons.add),
-                label: const Text('새 재생목록'),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('완료'),
-          ),
-        ],
-      ),
-    );
-    if (mounted && create == true) await _newList(video);
+    final create = await pickListsFor(context, _library, video);
+    if (mounted && create) await _newList(video);
   }
 
   @override
@@ -447,7 +336,7 @@ class PlaybackPageState extends State<PlaybackPage> {
         } else if (_current != null) {
           _close();
         } else if (_list != null) {
-          _select(_Section.playlists);
+          _select(PlaybackSection.playlists);
         }
       },
       child: Material(
@@ -462,7 +351,18 @@ class PlaybackPageState extends State<PlaybackPage> {
               padding: EdgeInsets.symmetric(horizontal: gutter),
               child: Column(
                 children: [
-                  _header(box.maxWidth, box.maxHeight),
+                  PlaybackHeader(
+                    width: box.maxWidth,
+                    height: box.maxHeight,
+                    query: _query,
+                    onSearch: _search,
+                    section: _section,
+                    channelOpen: _channel != null,
+                    browseLabel: _results == null && _remote == null
+                        ? '둘러보기'
+                        : '검색 결과',
+                    onSelect: _select,
+                  ),
                   if (_library.error != null)
                     Text(
                       _library.error!,
@@ -522,158 +422,8 @@ class PlaybackPageState extends State<PlaybackPage> {
     );
   }
 
-  Widget _header(double width, double height) {
-    final colors = Theme.of(context).colorScheme;
-    final narrow = width < 1120;
-    final search = SizedBox(
-      height: 46,
-      child: TextField(
-        controller: _query,
-        textInputAction: TextInputAction.search,
-        onSubmitted: (_) => _search(),
-        decoration: InputDecoration(
-          isDense: true,
-          hintText: 'YouTube 검색 또는 링크 입력',
-          hintStyle: TextStyle(fontSize: 14, color: colors.onSurfaceVariant),
-          contentPadding: const EdgeInsets.only(left: 18, top: 14, bottom: 14),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(25),
-            borderSide: BorderSide(color: colors.outlineVariant),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(25),
-            borderSide: BorderSide(color: colors.primary),
-          ),
-          suffixIcon: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ValueListenableBuilder(
-                valueListenable: _query,
-                builder: (context, value, _) => value.text.isEmpty
-                    ? IconButton(
-                        tooltip: '붙여넣기',
-                        icon: const Icon(Icons.content_paste, size: 18),
-                        onPressed: () async {
-                          final data = await Clipboard.getData(
-                            Clipboard.kTextPlain,
-                          );
-                          if (!mounted || data?.text == null) return;
-                          _query.text = data!.text!;
-                          _search();
-                        },
-                      )
-                    : IconButton(
-                        tooltip: '지우기',
-                        icon: const Icon(Icons.close, size: 18),
-                        onPressed: _query.clear,
-                      ),
-              ),
-              IconButton.filledTonal(
-                tooltip: '검색',
-                onPressed: _search,
-                icon: const Icon(Icons.search),
-              ),
-              const SizedBox(width: 4),
-            ],
-          ),
-        ),
-      ),
-    );
-    Widget section(_Section section, IconData icon, String title) {
-      final selected = _channel == null && section == _section;
-      final fg = selected ? colors.surface : colors.onSurface;
-      if (width < 720) {
-        return Expanded(
-          flex: switch (section) {
-            _Section.later => 6,
-            _Section.recommendations || _Section.subscriptions => 3,
-            _ => 5,
-          },
-          child: TextButton(
-            style: TextButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 2),
-              foregroundColor: fg,
-              backgroundColor: selected ? colors.onSurface : null,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ),
-            onPressed: () => _select(section),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 18),
-                const SizedBox(height: 3),
-                FittedBox(
-                  child: Text(title, style: const TextStyle(fontSize: 12)),
-                ),
-              ],
-            ),
-          ),
-        );
-      }
-      return TextButton.icon(
-        style: TextButton.styleFrom(
-          foregroundColor: fg,
-          backgroundColor: selected
-              ? colors.onSurface
-              : colors.surfaceContainerHighest,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-          ),
-          minimumSize: const Size(36, 38),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-        ),
-        onPressed: () => _select(section),
-        icon: Icon(icon, size: 18),
-        label: Text(title),
-      );
-    }
-
-    final buttons = [
-      section(
-        _Section.browse,
-        Icons.explore_outlined,
-        _results == null && _remote == null ? '둘러보기' : '검색 결과',
-      ),
-      section(_Section.recommendations, Icons.auto_awesome_outlined, '추천'),
-      section(_Section.subscriptions, Icons.subscriptions_outlined, '구독'),
-      section(
-        _Section.favorites,
-        Icons.star_outline,
-        PlaybackLibrary.favorites,
-      ),
-      section(_Section.playlists, Icons.playlist_play, '재생목록'),
-      section(
-        _Section.later,
-        Icons.watch_later_outlined,
-        PlaybackLibrary.later,
-      ),
-    ];
-    final sections = width < 720
-        ? Row(children: buttons)
-        : Wrap(spacing: 6, children: buttons);
-    if (height < 185) {
-      return SizedBox(height: math.min(height, 46), child: search);
-    }
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: narrow
-          ? Column(children: [search, const SizedBox(height: 6), sections])
-          : Row(
-              children: [
-                Expanded(child: search),
-                const SizedBox(width: 24),
-                sections,
-              ],
-            ),
-    );
-  }
-
   Widget _watch(bool wide, bool theater, double height) {
     final video = _current!;
-    final info = _info;
-    final theme = Theme.of(context);
     final sequence = _sequence;
     final index = sequence.indexWhere((e) => _same(e, video));
     void step(int offset) => open(
@@ -681,185 +431,50 @@ class PlaybackPageState extends State<PlaybackPage> {
       list: _playingList,
       remote: _playingRemote,
     );
-    final player = info != null && _playError == null
-        ? StreamPlayer(
-            key: _playerKey,
-            info: info,
-            active: widget.active,
-            resumeRequest: _resume,
-            reload: () => widget.catalog.fetch(video.url, refresh: true),
-            theater: theater,
-            onTheater: wide
-                ? () {
-                    widget.settings.setTheaterMode(!theater);
-                    _top();
-                  }
-                : null,
-            onClose: _close,
-            onWatched: () {
-              if (mounted && identical(video, _current)) {
-                _library.watched(video);
-              }
-            },
-            onNext: index >= 0 && index + 1 < sequence.length
-                ? () => step(1)
-                : null,
-            onPrevious: index > 0 ? () => step(-1) : null,
-          )
-        : Column(
-            children: [
-              AspectRatio(
-                aspectRatio: 16 / 9,
-                child: Center(
-                  child: _playError == null
-                      ? const CircularProgressIndicator(color: Colors.white)
-                      : SingleChildScrollView(
-                          padding: const EdgeInsets.all(12),
-                          child: Column(
-                            children: [
-                              Text(
-                                _playError!,
-                                textAlign: TextAlign.center,
-                                maxLines: 4,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(color: Colors.white),
-                              ),
-                              TextButton.icon(
-                                onPressed: () => _play(video, refresh: true),
-                                icon: const Icon(Icons.refresh),
-                                label: const Text('다시 시도'),
-                              ),
-                            ],
-                          ),
-                        ),
-                ),
-              ),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  onPressed: _close,
-                  icon: const Icon(Icons.close),
-                  label: const Text('닫기'),
-                ),
-              ),
-            ],
-          );
-    Widget toggle(String name, IconData icon, IconData selected) {
-      final saved = _library.contains(name, video);
-      return FilledButton.tonalIcon(
-        style: _actionStyle,
-        onPressed: !_library.loaded ? null : () => _library.toggle(name, video),
-        icon: Icon(saved ? selected : icon, size: 19),
-        label: Text(saved ? '$name 해제' : name),
-      );
-    }
-
-    final maxWidth = math.max(200.0, height - 54) * 16 / 9;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(theater ? 0 : 14),
-            child: ColoredBox(
-              color: Colors.black,
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: maxWidth),
-                  child: Theme(data: ytdlTheme(Brightness.dark), child: player),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          Text(
-            video.title,
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.titleLarge?.copyWith(
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          if (video.uploader.isNotEmpty ||
-              video.viewCount != null ||
-              video.publishedAt != null) ...[
-            const SizedBox(height: 9),
-            Row(
-              children: [
-                if (video.uploader.isNotEmpty) ...[
-                  InkWell(
-                    onTap: () => openChannel(video: video),
-                    customBorder: const CircleBorder(),
-                    child: ChannelAvatar(video: video, radius: 16),
-                  ),
-                  const SizedBox(width: 10),
-                ],
-                Expanded(
-                  child: VideoMetadata(
-                    video: video,
-                    onChannel: () => openChannel(video: video),
-                  ),
-                ),
-                if (video.channel case final channel?)
-                  SubscribeButton(library: _library, channel: channel),
-              ],
-            ),
-          ],
-          if (info != null) ...[
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                FilledButton.icon(
-                  style: _actionStyle,
-                  icon: const Icon(Icons.download_rounded, size: 19),
-                  label: const Text('다운로드로 보내기'),
-                  onPressed: () => widget.onDownload(video),
-                ),
-                toggle(
-                  PlaybackLibrary.favorites,
-                  Icons.star_border,
-                  Icons.star,
-                ),
-                FilledButton.tonalIcon(
-                  style: _actionStyle,
-                  icon: const Icon(Icons.playlist_add, size: 19),
-                  onPressed: !_library.loaded ? null : () => _saveToList(video),
-                  label: const Text('재생목록에 저장'),
-                ),
-                toggle(
-                  PlaybackLibrary.later,
-                  Icons.watch_later_outlined,
-                  Icons.watch_later,
-                ),
-              ],
-            ),
-          ],
-        ],
-      ),
+    return WatchPanel(
+      video: video,
+      info: _info,
+      playError: _playError,
+      playerKey: _playerKey,
+      library: _library,
+      active: widget.active,
+      resumeRequest: _resume,
+      wide: wide,
+      theater: theater,
+      height: height,
+      reload: () => widget.catalog.fetch(video.url, refresh: true),
+      onTheater: wide
+          ? () {
+              widget.settings.setTheaterMode(!theater);
+              _top();
+            }
+          : null,
+      onClose: _close,
+      onRetry: () => _play(video, refresh: true),
+      onWatched: () {
+        if (mounted && identical(video, _current)) {
+          _library.watched(video);
+        }
+      },
+      onNext: index >= 0 && index + 1 < sequence.length ? () => step(1) : null,
+      onPrevious: index > 0 ? () => step(-1) : null,
+      onChannel: () => openChannel(video: video),
+      onDownload: () => widget.onDownload(video),
+      onSaveToList: () => _saveToList(video),
     );
   }
-
-  static final _actionStyle = FilledButton.styleFrom(
-    shape: const StadiumBorder(),
-    minimumSize: const Size(40, 40),
-    padding: const EdgeInsets.symmetric(horizontal: 14),
-  );
 
   Widget _browse({required bool compact, List<Widget> watch = const []}) {
     final discovery = _channel != null
         ? DiscoverySection.channel
         : switch (_section) {
-            _Section.recommendations => DiscoverySection.recommendations,
-            _Section.subscriptions => DiscoverySection.subscriptions,
+            PlaybackSection.recommendations => DiscoverySection.recommendations,
+            PlaybackSection.subscriptions => DiscoverySection.subscriptions,
             _ => null,
           };
     final collection = _collection;
-    final browse = _section == _Section.browse;
-    final managing = _section == _Section.playlists && _list == null;
+    final browse = _section == PlaybackSection.browse;
+    final managing = _section == PlaybackSection.playlists && _list == null;
     final browsingRecent = browse && _results == null && _remote == null;
     final entries = collection != null
         ? _library.entries(collection)
@@ -935,7 +550,7 @@ class PlaybackPageState extends State<PlaybackPage> {
                     if (_list != null)
                       IconButton(
                         tooltip: '재생목록으로 돌아가기',
-                        onPressed: () => _select(_Section.playlists),
+                        onPressed: () => _select(PlaybackSection.playlists),
                         icon: const Icon(Icons.arrow_back),
                       ),
                     Expanded(
@@ -993,7 +608,7 @@ class PlaybackPageState extends State<PlaybackPage> {
                     ),
                     subtitle: Text('영상 ${_library.entries(name).length}개'),
                     trailing: const Icon(Icons.chevron_right),
-                    onTap: () => _select(_Section.playlists, name),
+                    onTap: () => _select(PlaybackSection.playlists, name),
                   ),
               ],
             ),
@@ -1052,192 +667,42 @@ class PlaybackPageState extends State<PlaybackPage> {
     bool compact,
     ValueChanged<PlaylistEntry> play,
     String? collection,
-  ) => SliverLayoutBuilder(
-    builder: (context, constraints) {
-      final width = constraints.crossAxisExtent;
-      final columns = compact ? 1 : (width / 275).floor().clamp(1, 5);
-      const gap = 18.0;
-      final cardWidth = (width - gap * (columns - 1)) / columns;
-      return SliverList.builder(
-        itemCount: (entries.length / columns).ceil(),
-        itemBuilder: (context, row) => Padding(
-          padding: EdgeInsets.only(bottom: compact ? 14 : 24),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (
-                int i = row * columns;
-                i < math.min((row + 1) * columns, entries.length);
-                i++
-              ) ...[
-                if (i % columns != 0) const SizedBox(width: gap),
-                SizedBox(
-                  width: cardWidth,
-                  child: _tile(
-                    entries[i],
-                    compact,
-                    play,
-                    collection,
-                    i,
-                    entries.length,
-                  ),
-                ),
-              ],
-            ],
-          ),
+  ) => VideoGridSliver(
+    entries: entries,
+    compact: compact,
+    itemBuilder: (entry, index) {
+      final selected = _same(entry, _current);
+      final video = selected ? entry.withStatsFrom(_current!) : entry;
+      return PlaybackTile(
+        video: video,
+        compact: compact,
+        selected: selected,
+        onPlay: () => play(video),
+        onChannel: () => openChannel(video: video),
+        menu: VideoMenu(
+          video: video,
+          library: _library,
+          collection: collection,
+          removable: _list != null,
+          index: index,
+          count: entries.length,
+          onChannel: () => openChannel(video: video),
+          onDownload: () => widget.onDownload(video),
+          onSaveToList: () => _saveToList(video),
         ),
       );
     },
   );
 
-  Widget _tile(
-    PlaylistEntry entry,
-    bool compact,
-    ValueChanged<PlaylistEntry> play,
-    String? collection,
-    int index,
-    int count,
-  ) {
-    final selected = _same(entry, _current);
-    final video = selected ? entry.withStatsFrom(_current!) : entry;
-    return PlaybackTile(
-      video: video,
-      compact: compact,
-      selected: selected,
-      onPlay: () => play(video),
-      onChannel: () => openChannel(video: video),
-      menu: _menu(video, collection, index, count),
-    );
-  }
-
-  Widget _empty(bool explore, bool managing, String? collection) {
-    final theme = Theme.of(context);
-    final message = explore
-        ? '보고 싶은 영상을 찾아보세요'
-        : managing
-        ? '새 재생목록을 만들어 보세요'
-        : collection != null
-        ? '영상의 ⋮ 메뉴에서 이 목록에 저장할 수 있어요.'
-        : '표시할 영상이 없어요.';
-    return Padding(
-      padding: EdgeInsets.symmetric(vertical: _current == null ? 52 : 12),
-      child: Column(
-        children: [
-          Icon(
-            explore
-                ? Icons.smart_display_rounded
-                : Icons.video_library_outlined,
-            color: explore
-                ? const Color(0xFFFF0033)
-                : theme.colorScheme.primary,
-            size: 54,
-          ),
-          const SizedBox(height: 12),
-          Text(
-            message,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
-            textAlign: TextAlign.center,
-          ),
-          if (explore) ...[
-            const SizedBox(height: 8),
-            Text(
-              '검색어, 영상·재생목록 링크 또는 채널 @핸들을 입력하세요.',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodySmall,
-            ),
-            const SizedBox(height: 18),
-            Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                for (final topic in ['음악', '여행', '과학', '요리', '스포츠'])
-                  ActionChip(
-                    label: Text(topic),
-                    onPressed: () {
-                      _query.text = topic;
-                      _search();
-                    },
-                  ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _menu(PlaylistEntry video, String? collection, int index, int count) {
-    PopupMenuItem<VoidCallback> item(
-      IconData icon,
-      String label,
-      VoidCallback action,
-    ) => PopupMenuItem(
-      value: action,
-      child: Row(
-        children: [
-          Icon(icon, size: 20),
-          const SizedBox(width: 10),
-          Flexible(child: Text(label)),
-        ],
-      ),
-    );
-    PopupMenuItem<VoidCallback> toggle(String name, IconData icon) => item(
-      icon,
-      _library.contains(name, video) ? '$name 해제' : '$name에 추가',
-      () => _library.toggle(name, video),
-    );
-    return PopupMenuButton<VoidCallback>(
-      tooltip: '영상 메뉴',
-      padding: EdgeInsets.zero,
-      iconSize: 20,
-      constraints: const BoxConstraints(minWidth: 200, maxWidth: 260),
-      onSelected: (action) => action(),
-      itemBuilder: (_) => [
-        item(
-          Icons.account_circle_outlined,
-          '채널 보기',
-          () => openChannel(video: video),
-        ),
-        if (_library.loaded && video.channel != null)
-          item(
-            Icons.subscriptions_outlined,
-            _library.subscribed(video.channelId!) ? '구독 취소' : '구독',
-            () => _library.toggleSubscription(video.channel!),
-          ),
-        item(
-          Icons.download_outlined,
-          '다운로드로 보내기',
-          () => widget.onDownload(video),
-        ),
-        if (_library.loaded) ...[
-          toggle(PlaybackLibrary.favorites, Icons.star_border),
-          item(Icons.playlist_add, '재생목록에 저장', () => _saveToList(video)),
-          toggle(PlaybackLibrary.later, Icons.watch_later_outlined),
-          if (collection != null) ...[
-            if (_list != null)
-              item(
-                Icons.remove_circle_outline,
-                '이 목록에서 삭제',
-                () => _library.toggle(collection, video),
-              ),
-            if (index > 0)
-              item(
-                Icons.arrow_upward,
-                '위로 이동',
-                () => _library.move(collection, index, index - 1),
-              ),
-            if (index + 1 < count)
-              item(
-                Icons.arrow_downward,
-                '아래로 이동',
-                () => _library.move(collection, index, index + 1),
-              ),
-          ],
-        ],
-      ],
-    );
-  }
+  Widget _empty(bool explore, bool managing, String? collection) =>
+      PlaybackEmptyState(
+        explore: explore,
+        managing: managing,
+        collection: collection,
+        roomy: _current == null,
+        onTopic: (topic) {
+          _query.text = topic;
+          _search();
+        },
+      );
 }

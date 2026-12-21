@@ -37,7 +37,8 @@
 | 위치 | 내용 |
 |---|---|
 | `lib/screens/app_shell.dart` | 아래 탭 6개(재생·다운로드·대기열·음원 편집·영상 편집·옵션)와 화면 간 연결 |
-| `lib/screens/` | 탭별 화면. `home_page.dart` 가 다운로드 탭, `playback_page.dart` 가 재생 탭 |
+| `lib/screens/` | 탭별 화면. `home_page.dart` 가 다운로드 탭, `playback_page.dart` 가 재생 탭(둘 다 상태와 조회 로직을 가진다) |
+| `lib/screens/download/`, `lib/screens/playback/` | 위 두 탭의 화면 조각(정보 카드, 저장 옵션, 아래쪽 영역 / 위쪽 검색줄, 시청 영역, 영상 목록·메뉴, 대화상자). 상태는 갖지 않고 값과 콜백만 받는다 |
 | `lib/state/` | `ChangeNotifier` 상태: 설정, 대기열, 재생 보관함(즐겨찾기·재생목록·구독·최근 재생), 추천, 영상 정보 캐시 |
 | `lib/backend/` | `Backend` 추상 클래스와 플랫폼별 구현. yt-dlp·ffmpeg 인자는 `*_args.dart` 에서 두 플랫폼이 공유 |
 | `lib/util/youtube_*.dart`, `watch_info.dart` | 유튜브 공개 페이지(검색·시청·댓글) 요청과 파싱 |
