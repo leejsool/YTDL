@@ -115,31 +115,14 @@ class _PlaylistPanelState extends State<PlaylistPanel> {
                 ),
               ),
             const SizedBox(height: 12),
-            SegmentedButton<MediaKind>(
-              showSelectedIcon: false,
-              style: SegmentedButton.styleFrom(
-                backgroundColor: colors.surfaceContainerHighest,
-                selectedBackgroundColor: colors.secondaryContainer,
-                selectedForegroundColor: colors.primary,
-                side: BorderSide(color: colors.outlineVariant),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              segments: const [
-                ButtonSegment(
-                  value: MediaKind.audio,
-                  icon: Icon(Icons.headphones, size: 17),
-                  label: Text('음원'),
-                ),
-                ButtonSegment(
-                  value: MediaKind.video,
-                  icon: EditMediaIcon.video(size: 17),
-                  label: Text('영상'),
-                ),
-              ],
-              selected: {_kind},
-              onSelectionChanged: (s) => setState(() => _kind = s.first),
+            SlidingChoice<MediaKind>(
+              values: MediaKind.values,
+              value: _kind,
+              labelBuilder: (kind) => kind == MediaKind.audio ? '음원' : '영상',
+              iconBuilder: (kind) => kind == MediaKind.audio
+                  ? const Icon(Icons.headphones)
+                  : const EditMediaIcon.video(),
+              onChanged: (kind) => setState(() => _kind = kind),
             ),
             const SizedBox(height: 10),
             Align(
@@ -169,7 +152,7 @@ class _PlaylistPanelState extends State<PlaylistPanel> {
             const SizedBox(height: 6),
             Row(
               children: [
-                TextButton(
+                PillButton(
                   onPressed: () => setState(() {
                     if (allSelected) {
                       _selected.clear();
@@ -177,7 +160,8 @@ class _PlaylistPanelState extends State<PlaylistPanel> {
                       _selected.addAll(entries.map((e) => e.id));
                     }
                   }),
-                  child: Text(allSelected ? '모두 해제' : '모두 선택'),
+                  label: Text(allSelected ? '모두 해제' : '모두 선택'),
+                  accent: true,
                 ),
                 Expanded(
                   child: Text(

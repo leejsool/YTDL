@@ -122,6 +122,38 @@ List<PlaylistEntry> parseRelatedVideos(dynamic sections) {
   return entries;
 }
 
+/// 페이지 구조와 상관없이 응답 안의 영상 카드를 나온 순서대로 모은다(광고 칸은 뺀다).
+/// 게임 인기 급상승·재생목록 페이지처럼 카드가 놓인 자리가 제각각인 곳에 쓴다.
+List<PlaylistEntry> parseVideoCards(Object? data) {
+  final entries = <PlaylistEntry>[];
+  final seen = <String>{};
+  void walk(Object? node) {
+    if (node is List) return node.forEach(walk);
+    if (node is! Map) return;
+    for (final MapEntry(:key, :value) in node.entries) {
+      if (key == 'adSlotRenderer') continue;
+      if (value is Map &&
+          (key == 'videoRenderer' ||
+              key == 'gridVideoRenderer' ||
+              key == 'lockupViewModel')) {
+        try {
+          final video = key == 'lockupViewModel'
+              ? _related(value)
+              : _video(value);
+          if (video != null && seen.add(video.id)) entries.add(video);
+        } on TypeError {
+          // 구조가 다른 카드만 건너뛴다.
+        }
+      } else {
+        walk(value);
+      }
+    }
+  }
+
+  walk(data);
+  return entries;
+}
+
 PlaylistEntry? _related(dynamic video) {
   if (video is! Map || video['contentType'] != 'LOCKUP_CONTENT_TYPE_VIDEO') {
     return null;
@@ -184,7 +216,15 @@ PlaylistEntry? _related(dynamic video) {
 PlaylistEntry? _video(Map video) {
   final id = video['videoId'];
   final title = _text(video['title']).trim();
-  final duration = parseSeconds(_text(video['lengthText']));
+  var length = _text(video['lengthText']);
+  if (length.isEmpty) {
+    // 게임 인기 급상승 카드는 길이를 썸네일 위 글자로만 준다.
+    for (final overlay in video['thumbnailOverlays'] ?? const []) {
+      final badge = overlay['thumbnailOverlayTimeStatusRenderer'];
+      if (badge != null) length = _text(badge['text']);
+    }
+  }
+  final duration = parseSeconds(length);
   if (id is! String ||
       !_id.hasMatch(id) ||
       title.isEmpty ||

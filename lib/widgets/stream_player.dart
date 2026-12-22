@@ -9,6 +9,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../models.dart';
 import '../util/preview_media.dart';
 import '../util/stream_proxy.dart';
+import 'pill_button.dart';
 import 'pip_host.dart';
 import 'touch_video_controls.dart';
 
@@ -24,6 +25,7 @@ class StreamPlayer extends StatefulWidget {
     this.active = true,
     this.onClose,
     this.onWatched,
+    this.onEngaged,
     this.onNext,
     this.onPrevious,
     this.resumeRequest = 0,
@@ -46,7 +48,12 @@ class StreamPlayer extends StatefulWidget {
   /// 이 플레이어가 있는 탭이 보이는 중인지. 다른 탭으로 가면 멈춘다.
   final bool active;
   final VoidCallback? onClose;
+
+  /// 재생이 시작됐다.
   final VoidCallback? onWatched;
+
+  /// 1분(짧은 영상은 길이의 40%) 넘게 실제로 봤다. 건너뛴 부분은 세지 않는다.
+  final VoidCallback? onEngaged;
   final VoidCallback? onNext;
   final VoidCallback? onPrevious;
   final int resumeRequest;
@@ -138,13 +145,30 @@ class _StreamPlayerState extends State<StreamPlayer> {
       _playingSub = _player.stream.playing.listen((_) => _syncPip());
     }
     if (widget.onWatched != null) {
+      var started = false;
+      var last = Duration.zero;
+      var seen = Duration.zero;
       _watchSub = _player.stream.position.listen((position) {
+        final step = position - last;
+        last = position;
         if (_disposed || !widget.active || !_player.state.playing ||
             position <= Duration.zero) {
           return;
         }
+        if (!started) {
+          started = true;
+          widget.onWatched?.call();
+        }
+        if (step > Duration.zero && step < const Duration(seconds: 3)) {
+          seen += step;
+        }
+        final length = _player.state.duration * .4;
+        const enough = Duration(minutes: 1);
+        if (seen < (length > Duration.zero && length < enough ? length : enough)) {
+          return;
+        }
         unawaited(_watchSub?.cancel());
-        widget.onWatched?.call();
+        widget.onEngaged?.call();
       });
     }
     _completedSub = _player.stream.completed.listen((done) async {
@@ -500,7 +524,10 @@ class _StreamPlayerState extends State<StreamPlayer> {
                     Video(
                       key: _videoKey,
                       controller: _video,
-                      controls: videoControls,
+                      controls: (state) => videoControls(
+                        state,
+                        hasNext: () => widget.active && widget.onNext != null,
+                      ),
                     ),
                   ),
                 ),
@@ -551,11 +578,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
                             style: const TextStyle(color: Colors.white),
                           ),
                           const SizedBox(height: 10),
-                          OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: Colors.white,
-                              side: const BorderSide(color: Colors.white54),
-                            ),
+                          PillButton(
                             onPressed: () {
                               _lastRecovery = null; // 직접 누르면 새 주소 받기도 다시 허용한다
                               _open(at: _player.state.position);
@@ -572,11 +595,11 @@ class _StreamPlayerState extends State<StreamPlayer> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(10, 4, 4, 0),
+          padding: const EdgeInsets.fromLTRB(10, 6, 6, 4),
           child: Row(
+            spacing: 6,
             children: [
               Icon(Icons.hd_outlined, size: 18, color: colors.onSurfaceVariant),
-              const SizedBox(width: 6),
               if (heights.length > 1)
                 DropdownButton<int>(
                   value: current,
@@ -593,19 +616,23 @@ class _StreamPlayerState extends State<StreamPlayer> {
                 Text('${current}p', style: theme.textTheme.labelLarge),
               const Spacer(),
               if (widget.onPrevious != null)
-                IconButton(tooltip: '이전 영상', onPressed: widget.onPrevious,
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.skip_previous_rounded)),
+                PillButton(
+                  tooltip: '이전 영상',
+                  onPressed: widget.onPrevious,
+                  icon: const Icon(Icons.skip_previous_rounded, size: 20),
+                ),
               if (widget.onNext != null)
-                IconButton(tooltip: '다음 영상', onPressed: widget.onNext,
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.skip_next_rounded)),
+                PillButton(
+                  tooltip: '다음 영상',
+                  onPressed: widget.onNext,
+                  icon: const Icon(Icons.skip_next_rounded, size: 20),
+                ),
               if (widget.onClose != null)
-                TextButton.icon(
-                  style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 6)),
+                PillButton(
                   onPressed: widget.onClose,
                   icon: const Icon(Icons.close, size: 18),
                   label: const Text('닫기'),
+                  accent: true,
                 ),
             ],
           ),

@@ -11,6 +11,7 @@ import 'playback_page.dart';
 import '../state/app_state.dart';
 import '../state/download_queue.dart';
 import '../widgets/edit_media_icon.dart';
+import '../widgets/pill_button.dart';
 import 'edit_page.dart';
 import '../state/settings.dart';
 import 'home_page.dart';
@@ -308,16 +309,18 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                                   foregroundColor: i == _index
                                       ? Colors.white
                                       : const Color(0xFFC0B3D4),
-                                  backgroundColor: i == _index
-                                      ? const Color(0xFF47345E)
+                                  backgroundBuilder: i == _index
+                                      ? pillBackground(
+                                          base: (_, _) => const Color(0xFF47345E),
+                                        )
                                       : null,
                                   alignment: Alignment.centerLeft,
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 12,
                                   ),
                                   minimumSize: const Size.fromHeight(44),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(9),
+                                  shape: const RoundedRectangleBorder(
+                                    borderRadius: pillRadius,
                                   ),
                                 ),
                                 icon: destinations[i].icon,

@@ -32,7 +32,28 @@ const second = PlaylistEntry(
   uploader: '둘째 채널',
 );
 
+const hot = PlaylistEntry(
+  id: 'HHHHHHHHHHH',
+  title: '이번 주 인기 영상',
+  url: 'https://youtu.be/HHHHHHHHHHH',
+  uploader: '인기 채널',
+);
+
 class _Backend extends Backend {
+  final related = <String>[];
+  int hotRequests = 0;
+  @override
+  Future<List<PlaylistEntry>> relatedVideos(String id) async {
+    related.add(id);
+    return const [second];
+  }
+
+  @override
+  Future<List<PlaylistEntry>> loadHotVideos() async {
+    hotRequests++;
+    return const [hot];
+  }
+
   final playlists = <(String, int)>[];
   final searches = <String>[];
   @override
@@ -56,6 +77,7 @@ class _Backend extends Backend {
     playbackRequests++;
     return quick?.call();
   }
+
   final downloads = <(String, MediaKind)>[];
   Completer<void>? gate;
 
@@ -124,7 +146,9 @@ void main() {
       url: first.url,
       durationSeconds: 120,
       previewAudioUrl: 'audio',
-      videoStreams: const [VideoStream(url: 'video', height: 720, vcodec: 'avc1')],
+      videoStreams: const [
+        VideoStream(url: 'video', height: 720, vcodec: 'avc1'),
+      ],
     );
     final backend = _Backend()..quick = () async => playable;
     final catalog = VideoCatalog(backend);
@@ -273,10 +297,10 @@ void main() {
     expect(MediaInfo.fromJson(raw, first.url).entry.channelId, channelId);
   });
 
-  test('시청 기록은 최신순 24개만 저장하며 구독과 별개로 삭제한다', () async {
+  test('재생이력은 최신순 200개만 저장하며 구독과 별개로 삭제한다', () async {
     final library = PlaybackLibrary();
     await library.load();
-    for (var i = 0; i < 27; i++) {
+    for (var i = 0; i < 203; i++) {
       library.watched(
         PlaylistEntry(id: '$i', title: '$i', url: 'https://youtu.be/$i'),
       );
@@ -288,14 +312,25 @@ void main() {
     await library.saved;
     final restored = PlaybackLibrary();
     await restored.load();
-    expect(restored.history, hasLength(24));
+    expect(restored.history, hasLength(PlaybackLibrary.maxHistory));
     expect(restored.history.take(3).map((e) => e.id), [
       first.id,
       second.id,
-      '26',
+      '202',
     ]);
     expect(restored.history.first.channel, first.channel);
     expect(restored.history.first.viewCount, 550000);
+    // 열기만 한 영상은 0, 충분히 볼 때마다 1씩 는다.
+    expect(restored.plays(first), 0);
+    restored
+      ..engaged(first)
+      ..watched(first)
+      ..engaged(first);
+    await restored.saved;
+    final counted = PlaybackLibrary();
+    await counted.load();
+    expect(counted.plays(first), 2);
+    expect(counted.plays(second), 0);
     restored.clearHistory();
     await restored.saved;
     final again = PlaybackLibrary();
@@ -317,15 +352,106 @@ void main() {
       url: 'https://youtu.be/DDDDDDDDDDD',
       isLive: true,
     );
-    expect(recommendationQueries([first, second, similar]), ['우주 탐사', '탐사']);
-    final videos = rankRecommendations(
-      [first],
-      [
-        [first, second, live],
-        [similar, second],
+    expect(TasteProfile(history: [first]).queries(), [first.uploader]);
+    expect(TasteProfile(history: [first, similar]).queries().first, '우주');
+    final videos = rankRecommendations(TasteProfile(history: [first]), [
+      [first, second, live],
+      [similar, second],
+    ]);
+    expect(videos, [similar, second]);
+  });
+
+  PlaylistEntry video(
+    int n,
+    String title, {
+    String? channel,
+    DateTime? publishedAt,
+  }) {
+    final id = '$n'.padLeft(11, 'v');
+    return PlaylistEntry(
+      id: id,
+      title: title,
+      url: 'https://youtu.be/$id',
+      uploader: channel ?? '채널 $n',
+      publishedAt: publishedAt,
+    );
+  }
+
+  test('취향은 최근 몇 개가 아니라 기록 전체와 저장한 영상에서 읽는다', () {
+    // 최근 세 개는 뉴스, 그 앞의 스무 개는 재즈를 봤다.
+    final history = [
+      for (var i = 0; i < 3; i++) video(i, '뉴스 속보 $i화'),
+      for (var i = 10; i < 30; i++) video(i, '재즈 피아노 연주 $i'),
+    ];
+    final profile = TasteProfile(history: history);
+    expect(profile.queries().first, contains('재즈'));
+    expect(profile.topics.keys, isNot(contains('0화')));
+    final ranked = rankRecommendations(profile, [
+      [video(50, '뉴스 정리'), video(51, '재즈 피아노 라이브')],
+    ]);
+    expect(ranked.first.title, '재즈 피아노 라이브');
+
+    // 문장을 끝맺는 말과 회차는 주제로 치지 않는다.
+    expect(
+      TasteProfile(history: [video(1, '이만한 매물 없어요 EP12 2026')]).topics.keys,
+      ['매물'],
+    );
+
+    // 여러 번 본 영상은 무겁고, 열자마자 닫은 영상은 가볍다.
+    final jazz = video(1, '재즈'), news = video(2, '뉴스');
+    final counted = TasteProfile(
+      history: [news, jazz],
+      plays: (e) => e.id == jazz.id ? 4 : 0,
+    );
+    expect(counted.topics['재즈']!, greaterThan(counted.topics['뉴스']! * 4));
+    expect(
+      TasteProfile(favorites: [jazz], history: [news]).affinity(video(3, '재즈')),
+      greaterThan(
+        TasteProfile(
+          favorites: [jazz],
+          history: [news],
+        ).affinity(video(4, '뉴스')),
+      ),
+    );
+    expect(TasteProfile().isEmpty, isTrue);
+    expect(TasteProfile(subscriptions: [first.channel!]).queries(), ['첫 채널']);
+  });
+
+  test('기준 영상은 채널과 주제가 겹치지 않게 고르고 새로고침하면 바뀐다', () {
+    final profile = TasteProfile(
+      history: [
+        for (var i = 0; i < 20; i++) video(i, '뉴스 속보', channel: '뉴스 채널'),
+        for (var i = 20; i < 40; i++) video(i, '주제$i 이야기$i'),
       ],
     );
-    expect(videos, [similar, second]);
+    final seeds = profile.seeds();
+    expect(seeds, hasLength(5));
+    expect(seeds.map((e) => e.uploader).toSet(), hasLength(5));
+    expect(profile.seeds(), seeds);
+    expect(profile.seeds(round: 1), isNot(seeds));
+    // 본 채널이 하나뿐이면 그 채널로 채운다.
+    expect(
+      TasteProfile(
+        history: [for (var i = 0; i < 9; i++) video(i, '뉴스', channel: '뉴스')],
+      ).seeds(),
+      hasLength(5),
+    );
+  });
+
+  test('추천은 업로드 시기를 따지지 않고 한 채널이 몰리지 않게 섞는다', () {
+    final profile = TasteProfile(history: [video(0, '재즈 피아노')]);
+    final old = video(1, '재즈 피아노 명곡', publishedAt: DateTime(2012));
+    final recent = video(2, '재즈 피아노 신곡', publishedAt: DateTime(2026, 12));
+    expect(profile.affinity(old), profile.affinity(recent));
+    final ranked = rankRecommendations(profile, [
+      [for (var i = 10; i < 20; i++) video(i, '재즈', channel: '한 채널')],
+      [for (var i = 20; i < 24; i++) video(i, '재즈')],
+    ]);
+    expect(ranked.where((e) => e.uploader == '한 채널'), hasLength(4));
+    expect(
+      ranked.take(4).map((e) => e.uploader).toSet().length,
+      greaterThan(2),
+    );
   });
 
   testWidgets('저장값이 잘못되면 다운로드로 시작하고, 재생과 다운로드로 자동 전환한 결과를 복원한다', (
@@ -352,9 +478,16 @@ void main() {
     await tester.enterText(find.byType(TextField), first.url);
     await tester.tap(find.byTooltip('검색'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('다운로드로 보내기'));
+    final send = find.byTooltip('다운로드로 보내기');
+    await tester.ensureVisible(send);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('다운로드로 보내기'));
+    // 단추에는 아이콘만 있고 이름은 꾹 눌러야 나온다.
+    expect(find.text('다운로드로 보내기'), findsNothing);
+    await tester.longPress(send);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('다운로드로 보내기'), findsOneWidget);
+    await tester.pumpAndSettle(const Duration(seconds: 2));
+    await tester.tap(send);
     await tester.pumpAndSettle();
     expect(find.text('저장 옵션'), findsOneWidget);
     await restart();
@@ -375,7 +508,7 @@ void main() {
     expect(find.widgetWithText(FilledButton, '구독'), findsOneWidget);
   });
 
-  testWidgets('추천을 열 때만 검색하고 시청 기록 삭제 후에는 검색하지 않는다', (tester) async {
+  testWidgets('재생 탭은 추천으로 시작하고, 둘러보기는 기록과 상관없이 인기 영상을 보여 준다', (tester) async {
     final library = PlaybackLibrary();
     await library.load();
     library.watched(first);
@@ -383,20 +516,77 @@ void main() {
     final backend = _Backend();
     await tester.pumpWidget(YtdlApp(backend: backend));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('재생'));
-    await tester.pumpAndSettle();
+    // 다운로드 탭에 있는 동안에는 추천을 불러오지 않는다.
     expect(backend.searches, isEmpty);
-    await tester.tap(find.text('추천'));
-    await tester.pumpAndSettle();
-    expect(backend.searches, ['우주 탐사']);
-    expect(find.text(second.title), findsOneWidget);
-    expect(find.text(first.title), findsNothing);
-    for (final label in ['둘러보기', '기록 삭제', '삭제', '추천']) {
-      await tester.tap(find.text(label));
+    expect(backend.related, isEmpty);
+    Future<void> tap(String label) async {
+      await tester.tap(find.text(label).last);
       await tester.pumpAndSettle();
     }
-    expect(backend.searches, hasLength(1));
+
+    await tap('재생');
+    expect(backend.searches, [first.uploader]);
+    expect(backend.related, [first.id]);
+    expect(find.text(second.title), findsOneWidget);
+    expect(find.text(first.title), findsNothing);
+    expect(backend.hotRequests, 0);
+
+    await tap('둘러보기');
+    expect(find.text(hot.title), findsOneWidget);
     expect(find.text(second.title), findsNothing);
+    await tap('재생이력');
+    expect(find.text(first.title), findsOneWidget);
+    await tap('둘러보기');
+    expect(backend.hotRequests, 1);
+    await tester.tap(find.byTooltip('새로고침'));
+    await tester.pumpAndSettle();
+    expect(backend.hotRequests, 2);
+
+    await tap('재생이력');
+    await tap('기록 삭제');
+    await tap('삭제');
+    expect(find.text('재생한 영상이 여기에 쌓여요.'), findsOneWidget);
+    // 취향을 알 수 없으면 검색하지 않고 인기 영상을 보여 준다.
+    await tap('추천');
+    expect(backend.searches, hasLength(1));
+    expect(find.text(hot.title), findsOneWidget);
+  });
+
+  testWidgets('링크로 열면 관련 영상을 보여 주고, 닫거나 검색에서 뒤로 가면 보던 섹션으로 돌아간다', (
+    tester,
+  ) async {
+    final backend = _Backend();
+    await tester.pumpWidget(YtdlApp(backend: backend));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('재생'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('둘러보기'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), first.url);
+    await tester.tap(find.byTooltip('검색'));
+    await tester.pumpAndSettle();
+    expect(backend.related, [first.id]);
+    await tester.scrollUntilVisible(
+      find.text(second.title),
+      300,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(find.text('관련 영상'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('닫기'),
+      -300,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(find.text('닫기'));
+    await tester.pumpAndSettle();
+    expect(find.text(hot.title), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '우주');
+    await tester.tap(find.byTooltip('검색'));
+    await tester.pumpAndSettle();
+    expect(find.text('‘우주’ 검색 결과'), findsOneWidget);
+    await tester.tap(find.byTooltip('이전 목록으로'));
+    await tester.pumpAndSettle();
+    expect(find.text(hot.title), findsOneWidget);
   });
 
   test('재생목록 이름, 순서, 동일 영상 구분과 독립적인 저장 및 해제', () async {
@@ -536,14 +726,15 @@ void main() {
       expect(find.text('댓글'), findsOneWidget);
       expect(find.text(first.uploader.characters.first), findsNothing);
       expect(find.text('이 영상은 앱에서 재생할 수 없어요.'), findsOneWidget);
-      await tap(find.widgetWithText(FilledButton, '즐겨찾기'));
-      await tap(find.widgetWithText(FilledButton, '나중에 볼 영상'));
-      await tap(find.text('재생목록에 저장'));
+      await tap(find.byTooltip('즐겨찾기'));
+      await tap(find.byTooltip('나중에 볼 영상'));
+      expect(find.byTooltip('즐겨찾기 해제'), findsOneWidget);
+      await tap(find.byTooltip('재생목록에 저장'));
       await tap(find.text('새 재생목록'));
       await tester.enterText(find.byType(TextField).last, '연습');
       await tap(find.text('만들기'));
       expect(find.text('연습'), findsOneWidget);
-      await tap(find.text('다운로드로 보내기'));
+      await tap(find.byTooltip('다운로드로 보내기'));
       expect(find.text('저장 옵션'), findsOneWidget);
       expect(find.textContaining('MP4 1080p'), findsWidgets);
       expect(backend.requests, [first.url]);

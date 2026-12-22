@@ -6,9 +6,9 @@ import '../models.dart';
 import '../state/playback_library.dart';
 import '../state/settings.dart';
 import '../state/video_catalog.dart';
-import '../util/youtube_comments.dart';
 import '../util/youtube_url.dart';
 import '../widgets/discovery_sliver.dart';
+import '../widgets/pill_button.dart';
 import '../widgets/playback_tile.dart';
 import '../widgets/video_comments.dart';
 import 'playback/library_dialogs.dart';
@@ -42,7 +42,10 @@ class PlaybackPageState extends State<PlaybackPage> {
   final _browseStart = GlobalKey();
   final _browseKey = GlobalKey();
   ChannelTarget? _channel;
-  PlaybackSection _section = PlaybackSection.browse;
+  PlaybackSection _section = PlaybackSection.recommendations;
+
+  /// 검색을 시작하기 전에 보던 섹션. 검색 결과에서 뒤로 가면 여기로 돌아온다.
+  PlaybackSection _beforeSearch = PlaybackSection.recommendations;
   String? _list;
   SearchResults? _results;
   PlaylistInfo? _remote;
@@ -66,9 +69,11 @@ class PlaybackPageState extends State<PlaybackPage> {
       : _library.entries(_playingList!);
 
   String? get _collection => switch (_section) {
-    PlaybackSection.browse ||
     PlaybackSection.recommendations ||
-    PlaybackSection.subscriptions => null,
+    PlaybackSection.explore ||
+    PlaybackSection.subscriptions ||
+    PlaybackSection.history ||
+    PlaybackSection.search => null,
     PlaybackSection.favorites => PlaybackLibrary.favorites,
     PlaybackSection.later => PlaybackLibrary.later,
     PlaybackSection.playlists => _list,
@@ -107,10 +112,17 @@ class PlaybackPageState extends State<PlaybackPage> {
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _channel = null;
-      _section = section;
+      _enter(section);
       _list = list;
     });
     _revealList();
+  }
+
+  void _enter(PlaybackSection section) {
+    if (section == PlaybackSection.search && _section != section) {
+      _beforeSearch = _section;
+    }
+    _section = section;
   }
 
   void openChannel({
@@ -131,14 +143,14 @@ class PlaybackPageState extends State<PlaybackPage> {
 
   void _backFromChannel() => _select(_section, _list);
 
-  void _backToHistory() {
+  void _leaveSearch() {
     _searchGen++;
     _results = null;
     _remote = null;
     _searchError = null;
     _loading = _more = false;
     _query.clear();
-    _select(PlaybackSection.browse);
+    _select(_beforeSearch);
   }
 
   Future<void> _clearHistory() async {
@@ -163,7 +175,7 @@ class PlaybackPageState extends State<PlaybackPage> {
       return;
     }
     final url = linkFromInput(input);
-    _select(PlaybackSection.browse);
+    _select(PlaybackSection.search);
     final gen = ++_searchGen;
     setState(() {
       _results = null;
@@ -202,7 +214,7 @@ class PlaybackPageState extends State<PlaybackPage> {
     } finally {
       if (mounted && gen == _searchGen) {
         setState(() => _loading = false);
-        if (_section == PlaybackSection.browse && _channel == null) {
+        if (_section == PlaybackSection.search && _channel == null) {
           _revealList();
         }
       }
@@ -246,7 +258,7 @@ class PlaybackPageState extends State<PlaybackPage> {
     _loading = _more = false;
     _searchError = null;
     _channel = null;
-    _section = PlaybackSection.browse;
+    _enter(PlaybackSection.search);
     _list = null;
     _results = results;
     _remote = playlist;
@@ -301,6 +313,15 @@ class PlaybackPageState extends State<PlaybackPage> {
       _info = null;
       _playingList = null;
       _playingRemote = null;
+      // 관련 영상만 보던 화면은 영상을 닫으면 보여 줄 것이 없다.
+      if (_section == PlaybackSection.search &&
+          _results == null &&
+          _remote == null &&
+          !_loading &&
+          _searchError == null) {
+        _query.clear();
+        _section = _beforeSearch;
+      }
     });
     _top();
   }
@@ -360,9 +381,6 @@ class PlaybackPageState extends State<PlaybackPage> {
                     onSearch: _search,
                     section: _section,
                     channelOpen: _channel != null,
-                    browseLabel: _results == null && _remote == null
-                        ? '둘러보기'
-                        : '검색 결과',
                     onSelect: _select,
                   ),
                   if (_library.error != null)
@@ -458,6 +476,11 @@ class PlaybackPageState extends State<PlaybackPage> {
           _library.watched(video);
         }
       },
+      onEngaged: () {
+        if (mounted && identical(video, _current)) {
+          _library.engaged(video);
+        }
+      },
       onNext: index >= 0 && index + 1 < sequence.length ? () => step(1) : null,
       onPrevious: index > 0 ? () => step(-1) : null,
       onChannel: () => openChannel(video: video),
@@ -471,31 +494,35 @@ class PlaybackPageState extends State<PlaybackPage> {
         ? DiscoverySection.channel
         : switch (_section) {
             PlaybackSection.recommendations => DiscoverySection.recommendations,
+            PlaybackSection.explore => DiscoverySection.explore,
             PlaybackSection.subscriptions => DiscoverySection.subscriptions,
             _ => null,
           };
     final collection = _collection;
-    final browse = _section == PlaybackSection.browse;
+    final search = _section == PlaybackSection.search;
+    final history = _section == PlaybackSection.history;
     final managing = _section == PlaybackSection.playlists && _list == null;
-    final browsingRecent = browse && _results == null && _remote == null;
+    // 링크로 연 영상에는 원래 목록이 없으므로 유튜브의 관련 영상을 보여 준다.
+    final related = search && _results == null && _remote == null;
     final entries = collection != null
         ? _library.entries(collection)
-        : managing
-        ? <PlaylistEntry>[]
-        : _results?.entries ??
-              _remote?.entries ??
-              _library.history.where((e) => !_same(e, _current)).toList();
+        : history
+        ? _library.history
+        : search
+        ? _results?.entries ?? _remote?.entries ?? const <PlaylistEntry>[]
+        : const <PlaylistEntry>[];
     final title =
         collection ??
         (managing
             ? '내 재생목록'
+            : history
+            ? '재생이력'
             : _remote?.title ??
-                  (_results == null ? '최근 재생' : '‘${_results!.query}’ 검색 결과'));
-    final showHeader = !browsingRecent || _library.history.isNotEmpty;
-    final loading = browse ? _loading : !_library.loaded;
+                  (_results == null ? '관련 영상' : '‘${_results!.query}’ 검색 결과'));
+    final loading = search ? _loading : !_library.loaded;
     final theme = Theme.of(context);
     void play(PlaylistEntry video) =>
-        open(video, list: collection, remote: browse ? _remote?.entries : null);
+        open(video, list: collection, remote: search ? _remote?.entries : null);
     return CustomScrollView(
       key: _browseKey,
       controller: _scroll,
@@ -512,6 +539,7 @@ class PlaybackPageState extends State<PlaybackPage> {
                   : null,
             )),
             section: discovery,
+            active: widget.active,
             target: _channel,
             catalog: widget.catalog,
             library: _library,
@@ -520,80 +548,89 @@ class PlaybackPageState extends State<PlaybackPage> {
             buildVideos: (videos) =>
                 _grid(videos, compact, (video) => open(video), null),
           )
-        else if (loading && (browse || _library.error == null))
+        else if (loading && (search || _library.error == null))
           const SliverToBoxAdapter(child: LinearProgressIndicator())
-        else if (browse && _searchError != null)
+        else if (search && _searchError != null)
           SliverToBoxAdapter(
             child: Column(
               children: [
                 Text(_searchError!),
-                TextButton(onPressed: _search, child: const Text('다시 검색')),
-                TextButton(
-                  onPressed: _backToHistory,
-                  child: const Text('둘러보기'),
+                const SizedBox(height: 8),
+                PillButton(
+                  onPressed: _search,
+                  label: const Text('다시 검색'),
+                  accent: true,
+                ),
+                const SizedBox(height: 6),
+                PillButton(
+                  onPressed: _leaveSearch,
+                  label: const Text('이전 목록으로'),
+                  accent: true,
                 ),
               ],
             ),
           )
         else ...[
-          if (showHeader &&
-              (!browsingRecent || entries.isNotEmpty || _info == null))
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Row(
-                  children: [
-                    if (browse && !browsingRecent)
-                      IconButton(
-                        tooltip: '최근 재생으로',
-                        onPressed: _backToHistory,
-                        icon: const Icon(Icons.arrow_back),
-                      ),
-                    if (_list != null)
-                      IconButton(
-                        tooltip: '재생목록으로 돌아가기',
-                        onPressed: () => _select(PlaybackSection.playlists),
-                        icon: const Icon(Icons.arrow_back),
-                      ),
-                    Expanded(
-                      child: Text(
-                        title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w800,
-                        ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Row(
+                spacing: 8,
+                children: [
+                  if (search)
+                    PillButton(
+                      tooltip: '이전 목록으로',
+                      onPressed: _leaveSearch,
+                      icon: const Icon(Icons.arrow_back, size: 20),
+                    ),
+                  if (_list != null)
+                    PillButton(
+                      tooltip: '재생목록으로 돌아가기',
+                      onPressed: () => _select(PlaybackSection.playlists),
+                      icon: const Icon(Icons.arrow_back, size: 20),
+                    ),
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
                       ),
                     ),
-                    if (browsingRecent)
-                      TextButton.icon(
-                        onPressed: _clearHistory,
-                        icon: const Icon(Icons.history_toggle_off),
-                        label: const Text('기록 삭제'),
-                      ),
-                    if (managing)
-                      TextButton.icon(
-                        onPressed: _library.loaded ? () => _newList() : null,
-                        icon: const Icon(Icons.add),
-                        label: const Text('새 재생목록'),
-                      ),
-                    if (entries.isNotEmpty &&
-                        (collection != null || (browse && _remote != null)))
-                      TextButton.icon(
-                        onPressed: () => play(entries.first),
-                        icon: const Icon(Icons.play_arrow),
-                        label: const Text('모두 재생'),
-                      ),
-                    if (_list != null)
-                      IconButton(
-                        tooltip: '재생목록 삭제',
-                        onPressed: () => _deleteList(_list!),
-                        icon: const Icon(Icons.delete_outline),
-                      ),
-                  ],
-                ),
+                  ),
+                  if (history && entries.isNotEmpty)
+                    PillButton(
+                      onPressed: _clearHistory,
+                      icon: const Icon(Icons.history_toggle_off),
+                      label: const Text('기록 삭제'),
+                      accent: true,
+                    ),
+                  if (managing)
+                    PillButton(
+                      onPressed: _library.loaded ? () => _newList() : null,
+                      icon: const Icon(Icons.add),
+                      label: const Text('새 재생목록'),
+                      accent: true,
+                    ),
+                  if (entries.isNotEmpty &&
+                      (collection != null || (search && _remote != null)))
+                    PillButton(
+                      onPressed: () => play(entries.first),
+                      icon: const Icon(Icons.play_arrow),
+                      label: const Text('모두 재생'),
+                      accent: true,
+                    ),
+                  if (_list != null)
+                    PillButton(
+                      tooltip: '재생목록 삭제',
+                      onPressed: () => _deleteList(_list!),
+                      icon: const Icon(Icons.delete_outline, size: 20),
+                    ),
+                ],
               ),
             ),
+          ),
           if (managing)
             SliverList.list(
               children: [
@@ -614,54 +651,59 @@ class PlaybackPageState extends State<PlaybackPage> {
                   ),
               ],
             ),
-          if (entries.isEmpty && browsingRecent && _info != null)
-            FutureBuilder<WatchDetails>(
+          if (related &&
+              _current != null &&
+              _info == null &&
+              _playError == null)
+            const SliverToBoxAdapter(child: LinearProgressIndicator())
+          else if (related && _info != null)
+            FutureBuilder<List<PlaylistEntry>>(
               key: ValueKey('related-${_info!.id}'),
-              future: watchDetails(_info!.id),
+              future: _relatedTo(_info!.id),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const SliverToBoxAdapter(
                     child: LinearProgressIndicator(),
                   );
                 }
-                final related = snapshot.data?.related
-                    .where((video) => !_same(video, _current))
+                final videos = snapshot.data
+                    ?.where((video) => !_same(video, _current))
                     .toList();
-                if (related == null || related.isEmpty) {
+                if (videos == null || videos.isEmpty) {
                   return SliverToBoxAdapter(child: _empty(true, false, null));
                 }
-                return SliverMainAxisGroup(
-                  slivers: [
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: Text(
-                          '관련 영상',
-                          style: theme.textTheme.titleMedium,
-                        ),
-                      ),
-                    ),
-                    _grid(related, compact, play, null),
-                  ],
-                );
+                return _grid(videos, compact, play, null);
               },
             )
           else if (entries.isEmpty && (!managing || _library.playlists.isEmpty))
-            SliverToBoxAdapter(
-              child: _empty(browsingRecent, managing, collection),
-            ),
+            SliverToBoxAdapter(child: _empty(related, managing, collection)),
           if (entries.isNotEmpty) _grid(entries, compact, play, collection),
-          if (browse && _results?.hasMore == true)
+          if (search && _results?.hasMore == true)
             SliverToBoxAdapter(
-              child: TextButton(
-                onPressed: _more ? null : _loadMore,
-                child: Text(_more ? '더 찾는 중…' : '결과 더 보기'),
+              child: Center(
+                child: PillButton(
+                  onPressed: _more ? null : _loadMore,
+                  label: Text(_more ? '더 찾는 중…' : '결과 더 보기'),
+                  accent: true,
+                ),
               ),
             ),
         ],
         const SliverToBoxAdapter(child: SizedBox(height: 16)),
       ],
     );
+  }
+
+  String? _relatedId;
+  Future<List<PlaylistEntry>>? _relatedVideos;
+
+  // 화면을 다시 그릴 때마다 새로 요청하지 않게 영상이 바뀔 때만 부른다.
+  Future<List<PlaylistEntry>> _relatedTo(String id) {
+    if (_relatedId != id) {
+      _relatedId = id;
+      _relatedVideos = widget.catalog.backend.relatedVideos(id);
+    }
+    return _relatedVideos!;
   }
 
   Widget _grid(
@@ -701,6 +743,7 @@ class PlaybackPageState extends State<PlaybackPage> {
         explore: explore,
         managing: managing,
         collection: collection,
+        history: _section == PlaybackSection.history,
         roomy: _current == null,
         onTopic: (topic) {
           _query.text = topic;

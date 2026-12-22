@@ -43,10 +43,11 @@ main 에 push 하거나 PR 을 열면 GitHub Actions(`ci.yml`, ubuntu)가 `flutt
 | `lib/screens/app_shell.dart` | 아래 탭 6개(재생·다운로드·대기열·음원 편집·영상 편집·옵션)와 화면 간 연결 |
 | `lib/screens/` | 탭별 화면. `home_page.dart` 가 다운로드 탭, `playback_page.dart` 가 재생 탭(둘 다 상태와 조회 로직을 가진다) |
 | `lib/screens/download/`, `lib/screens/playback/` | 위 두 탭의 화면 조각(정보 카드, 저장 옵션, 아래쪽 영역 / 위쪽 검색줄, 시청 영역, 영상 목록·메뉴, 대화상자). 상태는 갖지 않고 값과 콜백만 받는다 |
-| `lib/state/` | `ChangeNotifier` 상태: 설정, 대기열, 재생 보관함(즐겨찾기·재생목록·구독·최근 재생), 추천, 영상 정보 캐시 |
+| `lib/state/` | `ChangeNotifier` 상태: 설정, 대기열, 재생 보관함(즐겨찾기·재생목록·구독·재생이력), 추천, 영상 정보 캐시 |
 | `lib/backend/` | `Backend` 추상 클래스와 플랫폼별 구현. yt-dlp·ffmpeg 인자는 `*_args.dart` 에서 두 플랫폼이 공유. 검색 캐시(`search_cache.dart`)와 받아 둔 소리(`audio_cache.dart`)는 플랫폼과 상관없어 따로 두고 `Backend` 가 감싼다 |
 | `lib/util/youtube_http.dart` | 유튜브 요청 공통: User-Agent, GET/내부 API POST, 시간·크기 제한, `ytInitialData`·클라이언트 버전 읽기. 유튜브가 바뀌면 여기부터 본다 |
 | `lib/util/youtube_search.dart`, `youtube_comments.dart`, `watch_info.dart`, `oembed.dart` | 검색·댓글·시청 정보·간단 정보의 응답 파싱 |
+| `lib/util/youtube_hot.dart` | 둘러보기의 인기 영상(게임 인기 급상승, 한국 인기곡, 이번 주 조회수순 검색) 모으기 |
 | `lib/util/stream_proxy.dart` | mpv 가 거치는 127.0.0.1 중계 서버 |
 | `android/app/src/main/kotlin/.../MainActivity.kt` | Android 플랫폼 채널(youtubedl-android, MediaStore, PiP) |
 | `tool/` | 설치 파일 빌드, 아이콘 생성, 엔진 검증 스크립트 |

@@ -233,7 +233,11 @@ class DownloadFooter extends StatelessWidget {
                       : p.stage,
                 ),
               ),
-              TextButton(onPressed: onCancel, child: const Text('취소')),
+              PillButton(
+                onPressed: onCancel,
+                label: const Text('취소'),
+                accent: true,
+              ),
             ],
           ),
         ],
@@ -283,9 +287,10 @@ class _ResultCard extends StatelessWidget {
         ),
         trailing: (!backend.canReveal || result.filePath == null)
             ? null
-            : TextButton(
+            : PillButton(
                 onPressed: () => backend.reveal(result),
-                child: const Text('폴더 열기'),
+                label: const Text('폴더 열기'),
+                accent: true,
               ),
       ),
     );
@@ -350,9 +355,10 @@ class _SaveLocationRowState extends State<SaveLocationRow> {
           ),
         ),
         if (b.canChooseFolder)
-          TextButton(
+          PillButton(
             onPressed: widget.enabled ? _choose : null,
-            child: const Text('변경'),
+            label: const Text('변경'),
+            accent: true,
           ),
       ],
     );

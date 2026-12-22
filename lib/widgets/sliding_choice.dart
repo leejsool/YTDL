@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'pill_button.dart';
+
 /// 둥근 트랙 안에서 선택 표시가 좌우로 움직이는 단일 선택 버튼.
 class SlidingChoice<T> extends StatelessWidget {
   const SlidingChoice({
@@ -17,7 +19,7 @@ class SlidingChoice<T> extends StatelessWidget {
   final List<T> values;
   final T value;
   final String Function(T) labelBuilder;
-  final IconData? Function(T)? iconBuilder;
+  final Widget? Function(T)? iconBuilder;
   final String Function(T)? detailBuilder;
   final ValueChanged<T>? onChanged;
 
@@ -90,12 +92,14 @@ class SlidingChoice<T> extends StatelessWidget {
                               builder: (context) => Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Icon(
-                                    icon,
-                                    size: iconSize,
-                                    color: DefaultTextStyle.of(context)
-                                        .style
-                                        .color,
+                                  IconTheme.merge(
+                                    data: IconThemeData(
+                                      size: iconSize,
+                                      color: DefaultTextStyle.of(context)
+                                          .style
+                                          .color,
+                                    ),
+                                    child: icon,
                                   ),
                                   const SizedBox(width: iconGap),
                                   Text(labels[index], softWrap: false),
@@ -147,7 +151,9 @@ class SlidingChoice<T> extends StatelessWidget {
                     heightFactor: 1,
                     child: DecoratedBox(
                       decoration: ShapeDecoration(
-                        color: tint(colors.surface, dark ? .24 : .025),
+                        gradient: pillGradient(
+                          tint(colors.surface, dark ? .24 : .025),
+                        ),
                         shape: StadiumBorder(
                           side: BorderSide(
                             color: colors.primary.withValues(alpha: .14),

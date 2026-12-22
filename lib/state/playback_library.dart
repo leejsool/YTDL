@@ -14,13 +14,20 @@ class PlaybackLibrary extends ChangeNotifier {
   static const _key = 'playbackLibrary.v1';
   static const _historyKey = 'playbackHistory.v1';
   static const _subscriptionsKey = 'subscriptions.v1';
+
+  /// 재생이력에 남기는 영상 수. 추천이 오래된 취향도 볼 수 있게 넉넉히 둔다.
+  static const maxHistory = 200;
   final _history = <PlaylistEntry>[];
+  final _plays = <String, int>{};
   final _subscriptions = <String, String>{};
   List<PlaylistEntry> get history => List.unmodifiable(_history);
   List<YoutubeChannel> get subscriptions => [
     for (final channel in _subscriptions.entries)
       (id: channel.key, name: channel.value),
   ];
+
+  /// 제대로 본 횟수. 열었다가 바로 닫기만 했으면 0. 횟수를 세기 전 버전의 기록은 1로 본다.
+  int plays(PlaylistEntry video) => _plays[VideoCatalog.keyOf(video.url)] ?? 1;
 
   bool subscribed(String id) => _subscriptions.containsKey(id);
 
@@ -32,12 +39,18 @@ class PlaybackLibrary extends ChangeNotifier {
     _changed(_subscriptionsKey);
   }
 
+  /// 재생이 시작되면 재생이력 맨 앞에 올린다.
   void watched(PlaylistEntry video) {
     if (!loaded) return;
     final key = VideoCatalog.keyOf(video.url);
+    if (!_history.any((e) => VideoCatalog.keyOf(e.url) == key)) {
+      _plays[key] = 0;
+    }
     _history.removeWhere((e) => VideoCatalog.keyOf(e.url) == key);
     _history.insert(0, video);
-    if (_history.length > 24) _history.removeLast();
+    if (_history.length > maxHistory) {
+      _plays.remove(VideoCatalog.keyOf(_history.removeLast().url));
+    }
     _changed(_historyKey);
     // 이전 버전으로 저장한 목록도 다시 시청하면 누락된 게시 시각과 조회수를 채운다.
     var updated = false;
@@ -54,8 +67,17 @@ class PlaybackLibrary extends ChangeNotifier {
     if (updated) _changed();
   }
 
+  /// 충분히 봤다(추천에서 관심 있는 영상으로 친다).
+  void engaged(PlaylistEntry video) {
+    final key = VideoCatalog.keyOf(video.url);
+    if (!_history.any((e) => VideoCatalog.keyOf(e.url) == key)) return;
+    _plays[key] = plays(video) + 1;
+    _changed(_historyKey);
+  }
+
   void clearHistory() {
     _history.clear();
+    _plays.clear();
     _changed(_historyKey);
   }
 
@@ -94,7 +116,14 @@ class PlaybackLibrary extends ChangeNotifier {
         }
       }
       final history = _readOptional(prefs, _historyKey);
-      if (history is List) _history.addAll(_decodeEntries(history).take(24));
+      if (history is List) {
+        _history.addAll(_decodeEntries(history).take(maxHistory));
+        for (final item in history.whereType<Map>()) {
+          if (item case {'url': final String url, 'plays': final int count}) {
+            _plays[VideoCatalog.keyOf(url)] = count;
+          }
+        }
+      }
       final channels = _readOptional(prefs, _subscriptionsKey);
       if (channels is Map) {
         for (final entry in channels.entries) {
@@ -210,7 +239,13 @@ class PlaybackLibrary extends ChangeNotifier {
       try {
         final prefs = await SharedPreferences.getInstance();
         final value = switch (key) {
-          _historyKey => _encodeEntries(_history),
+          _historyKey => [
+            for (final item in _encodeEntries(_history))
+              {
+                ...item,
+                'plays': ?_plays[VideoCatalog.keyOf(item['url']! as String)],
+              },
+          ],
           _subscriptionsKey => _subscriptions,
           _ => {
             for (final list in _lists.entries)

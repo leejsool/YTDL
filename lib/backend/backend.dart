@@ -7,6 +7,8 @@ import '../models.dart';
 import '../util/names.dart';
 import '../util/oembed.dart';
 import '../util/watch_info.dart';
+import '../util/youtube_comments.dart';
+import '../util/youtube_hot.dart';
 import '../util/youtube_search.dart';
 import 'audio_cache.dart';
 import 'gain_args.dart';
@@ -118,6 +120,33 @@ abstract class Backend {
     String query, {
     int limit = SearchResults.pageSize,
   }) => _searches.search(query, limit: limit);
+
+  /// 유튜브가 이 영상 옆에 보여 주는 관련 영상. 추천을 만들 때 쓴다.
+  Future<List<PlaylistEntry>> relatedVideos(String id) async =>
+      (await watchDetails(id)).related;
+
+  /// 개인 기록과 상관없는 인기 영상을 읽는다. 테스트에서 바꿔 끼운다.
+  Future<List<PlaylistEntry>> loadHotVideos() => fetchHotVideos();
+
+  ({DateTime created, Future<List<PlaylistEntry>> videos})? _hot;
+
+  /// 인기 영상은 30분 동안 재사용한다. [refresh] 면 새로 읽는다.
+  Future<List<PlaylistEntry>> hotVideos({bool refresh = false}) async {
+    final cached = _hot;
+    if (!refresh &&
+        cached != null &&
+        DateTime.now().difference(cached.created).inMinutes < 30) {
+      return cached.videos;
+    }
+    final loading = (created: DateTime.now(), videos: loadHotVideos());
+    _hot = loading;
+    try {
+      return await loading.videos;
+    } catch (_) {
+      if (_hot == loading) _hot = null;
+      rethrow;
+    }
+  }
 
   /// 원본 음량을 측정하고 목표 음량까지 필요한 dB를 반환한다.
   Future<double> measureGain(

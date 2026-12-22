@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../util/youtube_comments.dart';
 import 'channel_avatar.dart';
+import 'pill_button.dart';
 
 class VideoComments extends StatefulWidget {
   const VideoComments({
@@ -118,9 +119,10 @@ class _VideoCommentsState extends State<VideoComments> {
           SliverToBoxAdapter(
             child: preview && _comments.isNotEmpty
                 ? Center(
-                    child: TextButton(
+                    child: PillButton(
                       onPressed: () => setState(() => _showAll = true),
-                      child: const Text('댓글 전체 보기'),
+                      label: const Text('댓글 전체 보기'),
+                      accent: true,
                     ),
                   )
                 : _footer(),
@@ -137,13 +139,18 @@ class _VideoCommentsState extends State<VideoComments> {
       child: _loading
           ? const LinearProgressIndicator()
           : _failed
-          ? TextButton.icon(
+          ? PillButton(
               onPressed: _load,
               icon: const Icon(Icons.refresh),
               label: const Text('댓글을 불러오지 못했어요. 다시 시도'),
+              accent: true,
             )
           : _next != null
-          ? TextButton(onPressed: _load, child: const Text('댓글 더 보기'))
+          ? PillButton(
+              onPressed: _load,
+              label: const Text('댓글 더 보기'),
+              accent: true,
+            )
           : _comments.isEmpty
           ? Text(switch (_state) {
               CommentState.open => '아직 댓글이 없어요.',

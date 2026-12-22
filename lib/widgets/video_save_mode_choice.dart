@@ -22,7 +22,8 @@ class VideoSaveModeChoice extends StatelessWidget {
           values: const [false, true],
           value: reencode,
           labelBuilder: (reencode) => reencode ? '정확하게' : '빠르게',
-          iconBuilder: (reencode) => reencode ? Icons.gps_fixed : Icons.bolt,
+          iconBuilder: (reencode) =>
+              Icon(reencode ? Icons.gps_fixed : Icons.bolt),
           onChanged: onChanged,
         ),
       ),

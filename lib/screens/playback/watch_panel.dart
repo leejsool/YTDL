@@ -7,11 +7,13 @@ import '../../state/playback_library.dart';
 import '../../theme.dart';
 import '../../widgets/channel_avatar.dart';
 import '../../widgets/discovery_sliver.dart';
+import '../../widgets/pill_button.dart';
 import '../../widgets/stream_player.dart';
 import '../../widgets/video_metadata.dart';
 
 /// 재생 탭의 시청 영역: 플레이어(정보를 받는 중이면 스피너, 실패하면 오류와 다시 시도),
 /// 제목·채널·구독, 그리고 다운로드·즐겨찾기·재생목록·나중에 볼 영상 단추.
+/// 단추는 아이콘만 보이고, 이름은 꾹 누르거나 마우스를 올리면 나온다.
 class WatchPanel extends StatelessWidget {
   const WatchPanel({
     super.key,
@@ -30,6 +32,7 @@ class WatchPanel extends StatelessWidget {
     required this.onClose,
     required this.onRetry,
     required this.onWatched,
+    required this.onEngaged,
     required this.onNext,
     required this.onPrevious,
     required this.onChannel,
@@ -63,16 +66,27 @@ class WatchPanel extends StatelessWidget {
   final VoidCallback onClose;
   final VoidCallback onRetry;
   final VoidCallback onWatched;
+  final VoidCallback onEngaged;
   final VoidCallback? onNext;
   final VoidCallback? onPrevious;
   final VoidCallback onChannel;
   final VoidCallback onDownload;
   final VoidCallback onSaveToList;
 
-  static final _actionStyle = FilledButton.styleFrom(
-    shape: const StadiumBorder(),
-    minimumSize: const Size(40, 40),
-    padding: const EdgeInsets.symmetric(horizontal: 14),
+  static ButtonStyle _actionStyle(
+    Color? Function(ColorScheme colors, Set<WidgetState> states) base,
+  ) => ButtonStyle(
+    fixedSize: const WidgetStatePropertyAll(Size(46, 42)),
+    shape: const WidgetStatePropertyAll(
+      RoundedRectangleBorder(borderRadius: pillRadius),
+    ),
+    backgroundBuilder: pillBackground(base: base),
+  );
+  static final _primaryStyle = _actionStyle((colors, _) => colors.primary);
+  static final _toggleStyle = _actionStyle(
+    (colors, states) => states.contains(WidgetState.selected)
+        ? colors.secondaryContainer
+        : null,
   );
 
   @override
@@ -90,6 +104,7 @@ class WatchPanel extends StatelessWidget {
             onTheater: onTheater,
             onClose: onClose,
             onWatched: onWatched,
+            onEngaged: onEngaged,
             onNext: onNext,
             onPrevious: onPrevious,
           )
@@ -111,33 +126,39 @@ class WatchPanel extends StatelessWidget {
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(color: Colors.white),
                               ),
-                              TextButton.icon(
+                              const SizedBox(height: 10),
+                              PillButton(
                                 onPressed: onRetry,
                                 icon: const Icon(Icons.refresh),
                                 label: const Text('다시 시도'),
+                                accent: true,
                               ),
                             ],
                           ),
                         ),
                 ),
               ),
-              Align(
+              Container(
                 alignment: Alignment.centerRight,
-                child: TextButton.icon(
+                padding: const EdgeInsets.fromLTRB(10, 6, 6, 4),
+                child: PillButton(
                   onPressed: onClose,
                   icon: const Icon(Icons.close),
                   label: const Text('닫기'),
+                  accent: true,
                 ),
               ),
             ],
           );
     Widget toggle(String name, IconData icon, IconData selected) {
       final saved = library.contains(name, video);
-      return FilledButton.tonalIcon(
-        style: _actionStyle,
+      return IconButton.filledTonal(
+        style: _toggleStyle,
+        tooltip: saved ? '$name 해제' : name,
+        isSelected: saved,
         onPressed: !library.loaded ? null : () => library.toggle(name, video),
-        icon: Icon(saved ? selected : icon, size: 19),
-        label: Text(saved ? '$name 해제' : name),
+        icon: Icon(icon, size: 21),
+        selectedIcon: Icon(selected, size: 21),
       );
     }
 
@@ -197,10 +218,10 @@ class WatchPanel extends StatelessWidget {
               spacing: 8,
               runSpacing: 6,
               children: [
-                FilledButton.icon(
-                  style: _actionStyle,
-                  icon: const Icon(Icons.download_rounded, size: 19),
-                  label: const Text('다운로드로 보내기'),
+                IconButton.filled(
+                  style: _primaryStyle,
+                  tooltip: '다운로드로 보내기',
+                  icon: const Icon(Icons.download_rounded, size: 21),
                   onPressed: onDownload,
                 ),
                 toggle(
@@ -208,11 +229,15 @@ class WatchPanel extends StatelessWidget {
                   Icons.star_border,
                   Icons.star,
                 ),
-                FilledButton.tonalIcon(
-                  style: _actionStyle,
-                  icon: const Icon(Icons.playlist_add, size: 19),
+                IconButton.filledTonal(
+                  style: _toggleStyle,
+                  tooltip: '재생목록에 저장',
+                  isSelected: library.playlists.any(
+                    (name) => library.contains(name, video),
+                  ),
+                  icon: const Icon(Icons.playlist_add, size: 21),
+                  selectedIcon: const Icon(Icons.playlist_add_check, size: 21),
                   onPressed: !library.loaded ? null : onSaveToList,
-                  label: const Text('재생목록에 저장'),
                 ),
                 toggle(
                   PlaybackLibrary.later,

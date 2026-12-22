@@ -82,33 +82,16 @@ class DownloadOptionsCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 10),
-            SegmentedButton<MediaKind>(
-              showSelectedIcon: false,
-              style: SegmentedButton.styleFrom(
-                backgroundColor: colors.surfaceContainerHighest,
-                selectedBackgroundColor: colors.secondaryContainer,
-                selectedForegroundColor: colors.primary,
-                side: BorderSide(color: colors.outlineVariant),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              segments: const [
-                ButtonSegment(
-                  value: MediaKind.audio,
-                  icon: Icon(Icons.headphones, size: 17),
-                  label: Text('음원'),
-                ),
-                ButtonSegment(
-                  value: MediaKind.video,
-                  icon: EditMediaIcon.video(size: 17),
-                  label: Text('영상'),
-                ),
-              ],
-              selected: {sel.kind},
-              onSelectionChanged: busy
+            SlidingChoice<MediaKind>(
+              values: MediaKind.values,
+              value: sel.kind,
+              labelBuilder: (kind) => kind == MediaKind.audio ? '음원' : '영상',
+              iconBuilder: (kind) => kind == MediaKind.audio
+                  ? const Icon(Icons.headphones)
+                  : const EditMediaIcon.video(),
+              onChanged: busy
                   ? null
-                  : (s) => onUpdate((c) => c.copyWith(kind: s.first)),
+                  : (kind) => onUpdate((c) => c.copyWith(kind: kind)),
             ),
             const SizedBox(height: 12),
             if (sel.kind == MediaKind.audio)

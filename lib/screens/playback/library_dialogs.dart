@@ -2,20 +2,22 @@ import 'package:flutter/material.dart';
 
 import '../../models.dart';
 import '../../state/playback_library.dart';
+import '../../widgets/pill_button.dart';
 
-/// 재생 탭에서 보관함(시청 기록·재생목록)을 바꾸기 전에 묻는 대화상자들.
+/// 재생 탭에서 보관함(재생이력·재생목록)을 바꾸기 전에 묻는 대화상자들.
 
-/// 시청 기록을 지울지 묻는다. 지우기로 하면 true.
+/// 재생이력을 지울지 묻는다. 지우기로 하면 true.
 Future<bool> confirmClearHistory(BuildContext context) async {
   final clear = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
-      title: const Text('시청 기록 삭제'),
-      content: const Text('이 기기의 최근 재생 기록을 모두 지울까요? 추천도 초기화돼요.'),
+      title: const Text('재생이력 삭제'),
+      content: const Text('이 기기의 재생이력을 모두 지울까요? 앞으로 추천은 즐겨찾기·재생목록·구독만 참고해요.'),
       actions: [
-        TextButton(
+        PillButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('취소'),
+          label: const Text('취소'),
+          accent: true,
         ),
         FilledButton(
           onPressed: () => Navigator.pop(context, true),
@@ -55,9 +57,10 @@ Future<String?> askNewListName(BuildContext context, PlaybackLibrary library) {
             onSubmitted: (_) => submit(),
           ),
           actions: [
-            TextButton(
+            PillButton(
               onPressed: () => Navigator.pop(context),
-              child: const Text('취소'),
+              label: const Text('취소'),
+              accent: true,
             ),
             FilledButton(onPressed: submit, child: const Text('만들기')),
           ],
@@ -75,9 +78,10 @@ Future<bool> confirmDeleteList(BuildContext context, String name) async {
       title: const Text('재생목록 삭제'),
       content: Text('‘$name’ 목록을 삭제할까요?'),
       actions: [
-        TextButton(
+        PillButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('취소'),
+          label: const Text('취소'),
+          accent: true,
         ),
         FilledButton(
           onPressed: () => Navigator.pop(context, true),
@@ -113,18 +117,20 @@ Future<bool> pickListsFor(
                 title: Text(name),
                 onChanged: (_) => library.toggle(name, video),
               ),
-            TextButton.icon(
+            PillButton(
               onPressed: () => Navigator.pop(context, true),
               icon: const Icon(Icons.add),
               label: const Text('새 재생목록'),
+              accent: true,
             ),
           ],
         ),
       ),
       actions: [
-        TextButton(
+        PillButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('완료'),
+          label: const Text('완료'),
+          accent: true,
         ),
       ],
     ),

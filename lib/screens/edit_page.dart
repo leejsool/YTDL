@@ -269,9 +269,9 @@ class _EditPageState extends State<EditPage> {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
-        trailing: IconButton(
+        trailing: PillButton(
           tooltip: '목록에서 빼기 (파일은 지워지지 않아요)',
-          icon: const Icon(Icons.close),
+          icon: const Icon(Icons.close, size: 20),
           onPressed: () => widget.recent.remove(a),
         ),
         onTap: () {

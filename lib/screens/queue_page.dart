@@ -205,20 +205,20 @@ class QueuePage extends StatelessWidget {
 
     final actions = <Widget>[
       if (item.isActive)
-        IconButton(
+        PillButton(
           tooltip: '취소',
           onPressed: () => queue.cancel(item),
-          icon: const Icon(Icons.close),
+          icon: const Icon(Icons.close, size: 20),
         ),
       if (item.status == QueueStatus.done) ...[
         if (backend.canReveal && item.result?.filePath != null)
-          IconButton(
+          PillButton(
             tooltip: '폴더 열기',
             onPressed: () => backend.reveal(item.result!),
-            icon: const Icon(Icons.folder_open),
+            icon: const Icon(Icons.folder_open, size: 20),
           ),
         if (item.saved != null)
-          IconButton(
+          PillButton(
             tooltip: item.isVideo ? '영상 편집하기' : '음원 편집하기',
             onPressed: () => (item.isVideo ? videoController : audioController)
                 .open(item.saved!),
@@ -229,16 +229,16 @@ class QueuePage extends StatelessWidget {
       ],
       if (item.status == QueueStatus.failed ||
           item.status == QueueStatus.cancelled)
-        IconButton(
+        PillButton(
           tooltip: '다시 시도',
           onPressed: () => queue.retry(item),
-          icon: const Icon(Icons.refresh),
+          icon: const Icon(Icons.refresh, size: 20),
         ),
       if (item.isFinished)
-        IconButton(
+        PillButton(
           tooltip: '목록에서 지우기 (받은 파일은 지워지지 않아요)',
           onPressed: () => queue.remove(item),
-          icon: const Icon(Icons.delete_outline),
+          icon: const Icon(Icons.delete_outline, size: 20),
         ),
     ];
 
@@ -317,6 +317,7 @@ class QueuePage extends StatelessWidget {
                     Align(
                       alignment: Alignment.centerRight,
                       child: Wrap(
+                        spacing: 6,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: actions,
                       ),
@@ -326,6 +327,7 @@ class QueuePage extends StatelessWidget {
             ),
             if (wide && actions.isNotEmpty)
               Wrap(
+                spacing: 6,
                 alignment: WrapAlignment.end,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: actions,

@@ -9,6 +9,8 @@ void main() {
   Widget screen({
     VoidCallback? onSwipeUp,
     ValueChanged<Duration>? onSeek,
+    bool swipeSeek = false,
+    Widget center = const SizedBox.shrink(),
     ScrollController? scroll,
   }) => MaterialApp(
     home: Scaffold(
@@ -24,7 +26,7 @@ void main() {
               child: SwipeUpDetector(
                 onSwipeUp: onSwipeUp ?? () {},
                 child: TouchVideoControls(
-                  center: const SizedBox.shrink(),
+                  center: center,
                   bottom: Align(
                     alignment: Alignment.bottomRight,
                     heightFactor: 1,
@@ -36,6 +38,7 @@ void main() {
                   position: () => const Duration(minutes: 1),
                   duration: () => const Duration(minutes: 10),
                   onSeek: onSeek,
+                  swipeSeek: swipeSeek,
                 ),
               ),
             ),
@@ -46,6 +49,16 @@ void main() {
     ),
   );
   final button = find.byIcon(Icons.fullscreen);
+
+  /// tester.tapAt 은 누른 시각을 항상 0 으로 보내서, 간격을 재는 두 번 누르기에는 시각을 직접 넣는다.
+  Future<void> tapAt(WidgetTester tester, Offset at) async {
+    final now = Duration(
+      microseconds: tester.binding.clock.now().microsecondsSinceEpoch,
+    );
+    final gesture = await tester.createGesture();
+    await gesture.down(at, timeStamp: now);
+    await gesture.up(timeStamp: now);
+  }
 
   testWidgets('영상 어디를 눌러도 단추가 보이고 3초 뒤 숨는다', (tester) async {
     pressed = 0;
@@ -127,18 +140,104 @@ void main() {
     expect(swipes, 1);
   });
 
-  testWidgets('건너뛰기를 켜면 양옆 두 번 누르기와 옆으로 쓸기로 건너뛴다', (tester) async {
+  testWidgets('가운데보다 오른쪽을 두 번 누르면 +5초, 왼쪽은 -5초', (tester) async {
     final seeks = <int>[];
-    await tester.pumpWidget(screen(onSeek: (to) => seeks.add(to.inSeconds)));
+    var played = 0;
+    await tester.pumpWidget(
+      screen(
+        onSeek: (to) => seeks.add(to.inSeconds),
+        center: IconButton(
+          onPressed: () => played++,
+          icon: const Icon(Icons.play_arrow),
+        ),
+      ),
+    );
     final area = tester.getRect(find.byKey(video));
-    final right = area.centerRight - const Offset(40, 0);
+    Future<void> tapTwice(Offset at) async {
+      seeks.clear();
+      for (var i = 0; i < 2; i++) {
+        await tapAt(tester, at);
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.pumpAndSettle(const Duration(seconds: 1));
+    }
+
+    // 가운데 바로 옆도 된다. 첫 번째 누르기로 나타난 재생 단추가 두 번째를 가로채지 않는다.
+    for (final dx in [10.0, 90.0, 170.0]) {
+      await tapTwice(area.center + Offset(dx, 0));
+      expect(seeks, [65], reason: '오른쪽 $dx');
+      await tapTwice(area.center - Offset(dx, 0));
+      expect(seeks, [55], reason: '왼쪽 $dx');
+    }
+    expect(played, 0);
+    expect(button, findsNothing, reason: '두 번 누르기는 단추를 남기지 않는다');
+
+    // 왼쪽과 오른쪽을 번갈아 누른 것은 두 번 누르기가 아니다.
+    seeks.clear();
+    await tapAt(tester, area.center - const Offset(90, 0));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tapAt(tester, area.center + const Offset(90, 0));
+    await tester.pumpAndSettle(const Duration(seconds: 1));
+    expect(seeks, isEmpty);
+
+    // 한 번 눌러 나온 단추는 잠시 뒤부터 눌린다.
+    await tapAt(tester, area.center + const Offset(90, 0));
+    await tester.pumpAndSettle(const Duration(milliseconds: 400));
+    await tapAt(tester, area.center);
+    await tester.pump();
+    expect(played, 1);
+    await tester.pump(TouchVideoControls.hideAfter);
+    await tester.pumpAndSettle();
+
+    // 옆으로 쓸기는 따로 켜야 한다.
+    await tester.dragFrom(area.center, const Offset(-50, 0));
+    await tester.pumpAndSettle(const Duration(seconds: 1));
+    expect(seeks, isEmpty);
+  });
+
+  testWidgets('끝나면 표시와 다시 보기가 나오고 아래 단추도 눌린다', (tester) async {
+    var replays = 0, presses = 0;
+    Widget cover(bool ended) => MaterialApp(
+      home: VideoEndCover(
+        ended: ended,
+        onReplay: () => replays++,
+        child: Material(
+          type: MaterialType.transparency,
+          child: Align(
+            alignment: Alignment.bottomRight,
+            child: IconButton(
+              onPressed: () => presses++,
+              icon: const Icon(Icons.fullscreen),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(cover(false));
+    expect(find.text('재생이 끝났어요'), findsNothing);
+    await tester.pumpWidget(cover(true));
+    await tester.pumpAndSettle();
+    expect(find.text('재생이 끝났어요'), findsOneWidget);
+    await tester.tap(find.text('다시 보기'));
+    await tester.tap(button);
+    expect((replays, presses), (1, 1));
+    await tester.pumpWidget(cover(false));
+    await tester.pumpAndSettle();
+    expect(find.text('다시 보기'), findsNothing);
+  });
+
+  testWidgets('이어서 누르면 더 건너뛰고, 쓸기를 켜면 옆으로 쓸어서도 건너뛴다', (tester) async {
+    final seeks = <int>[];
+    await tester.pumpWidget(
+      screen(onSeek: (to) => seeks.add(to.inSeconds), swipeSeek: true),
+    );
+    final area = tester.getRect(find.byKey(video));
     for (var i = 0; i < 3; i++) {
-      await tester.tapAt(right);
+      await tapAt(tester, area.centerRight - const Offset(40, 0));
       await tester.pump(const Duration(milliseconds: 100));
     }
-    expect(seeks, [70, 80]);
+    expect(seeks, [65, 70]);
     await tester.pumpAndSettle(const Duration(seconds: 1));
-    expect(button, findsNothing, reason: '두 번 누르기는 단추를 남기지 않는다');
 
     seeks.clear();
     await tester.dragFrom(area.center, const Offset(-50, 0));

@@ -837,10 +837,10 @@ class HomePageState extends State<HomePage> {
               label: const Text('엔진 업데이트 확인'),
             )
           else
-            IconButton(
+            PillButton(
               tooltip: '엔진 업데이트 확인',
               onPressed: _downloading ? null : _updateEngine,
-              icon: const Icon(Icons.refresh),
+              icon: const Icon(Icons.refresh, size: 20),
             ),
         ],
       ],
@@ -894,10 +894,11 @@ class HomePageState extends State<HomePage> {
           alignment: Alignment.centerLeft,
           child: Padding(
             padding: const EdgeInsets.only(top: 6),
-            child: TextButton.icon(
+            child: PillButton(
               onPressed: _canGoBack ? _backToResults : null,
               icon: const Icon(Icons.arrow_back, size: 18),
               label: const Text('검색 결과로 돌아가기'),
+              accent: true,
             ),
           ),
         ),
@@ -907,7 +908,7 @@ class HomePageState extends State<HomePage> {
           alignment: Alignment.centerLeft,
           child: Padding(
             padding: const EdgeInsets.only(top: 6),
-            child: TextButton.icon(
+            child: PillButton(
               onPressed: _downloading
                   ? null
                   : () {
@@ -916,6 +917,7 @@ class HomePageState extends State<HomePage> {
                     },
               icon: const Icon(Icons.queue_music, size: 18),
               label: const Text('이 영상이 들어 있는 재생목록 전체 보기'),
+              accent: true,
             ),
           ),
         ),

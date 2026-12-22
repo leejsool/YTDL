@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../models.dart';
 import '../../state/playback_library.dart';
+import '../../widgets/pill_button.dart';
 
 /// 영상 카드를 폭에 맞춰 여러 열(최대 5열)로 놓는 sliver. [compact] 면 한 열 목록이다.
 class VideoGridSliver extends StatelessWidget {
@@ -50,13 +51,14 @@ class VideoGridSliver extends StatelessWidget {
   );
 }
 
-/// 보여 줄 영상이 없을 때의 안내. 둘러보기([explore])에서는 추천 검색어 칩도 보여 준다.
+/// 보여 줄 영상이 없을 때의 안내. 검색 화면([explore])에서는 검색어 칩도 보여 준다.
 class PlaybackEmptyState extends StatelessWidget {
   const PlaybackEmptyState({
     super.key,
     required this.explore,
     required this.managing,
     required this.collection,
+    required this.history,
     required this.roomy,
     required this.onTopic,
   });
@@ -68,6 +70,9 @@ class PlaybackEmptyState extends StatelessWidget {
 
   /// 즐겨찾기·나중에 볼 영상·재생목록 이름(보관함을 보는 중일 때).
   final String? collection;
+
+  /// 재생이력을 보는 중이다.
+  final bool history;
 
   /// 재생 중인 영상이 없어 위아래 여백을 넉넉히 둔다.
   final bool roomy;
@@ -82,6 +87,8 @@ class PlaybackEmptyState extends StatelessWidget {
         ? '새 재생목록을 만들어 보세요'
         : collection != null
         ? '영상의 ⋮ 메뉴에서 이 목록에 저장할 수 있어요.'
+        : history
+        ? '재생한 영상이 여기에 쌓여요.'
         : '표시할 영상이 없어요.';
     return Padding(
       padding: EdgeInsets.symmetric(vertical: roomy ? 52 : 12),
@@ -118,7 +125,7 @@ class PlaybackEmptyState extends StatelessWidget {
               runSpacing: 6,
               children: [
                 for (final topic in ['음악', '여행', '과학', '요리', '스포츠'])
-                  ActionChip(
+                  PillButton(
                     label: Text(topic),
                     onPressed: () => onTopic(topic),
                   ),

@@ -1,4 +1,4 @@
-// 폰 화면의 조작 막대: 실제 영상을 재생하면서 영상 어디를 눌러도 단추가 보이는지, 위로 드래그하면 전체 화면이 되는지 본다.
+// 폰 화면의 조작 막대: 실제 영상을 재생하면서 영상 어디를 눌러도 단추가 보이는지, 두 번 누르면 5초 건너뛰는지, 위로 드래그하면 전체 화면이 되는지 본다.
 // Windows 에서 돌리며 테마만 Android 로 바꿔 폰용 조작 막대를 쓴다. 영상은 앱이 받아 둔 ffmpeg 로 만들어
 // 이 컴퓨터 안에서 내보내므로 네트워크는 필요 없다. (앱 창을 띄운다)
 //
@@ -104,6 +104,14 @@ void main() {
       }
     }
 
+    // tester.tapAt 은 누른 시각을 항상 0 으로 보내서 따로 누른 것도 두 번 누르기가 된다.
+    final clock = Stopwatch()..start();
+    Future<void> tapAt(Offset at) async {
+      final gesture = await tester.createGesture();
+      await gesture.down(at, timeStamp: clock.elapsed);
+      await gesture.up(timeStamp: clock.elapsed);
+    }
+
     final wait = Stopwatch()..start();
     while (!(player!.state.playing &&
         player!.state.position > const Duration(seconds: 1))) {
@@ -121,23 +129,58 @@ void main() {
       ('왼쪽 위 모서리', video.topLeft + const Offset(8, 8)),
     ]) {
       expect(button, findsNothing, reason: '$name 누르기 전에는 숨어 있어야 한다');
-      await tester.tapAt(at);
+      await tapAt(at);
       await pumpFor(500);
       if (button.evaluate().isEmpty) missed.add(name);
       await pumpFor(3600);
     }
     expect(missed, isEmpty, reason: '눌러도 단추가 안 보인 자리');
 
+    // 가운데보다 오른쪽 두 번 누르기는 +5초, 왼쪽은 -5초.
+    for (final (dx, seconds) in [(60.0, 5), (-60.0, -5)]) {
+      final before = player!.state.position;
+      final elapsed = Stopwatch()..start();
+      await tapAt(video.center + Offset(dx, 0));
+      await pumpFor(100);
+      await tapAt(video.center + Offset(dx, 0));
+      await pumpFor(1500);
+      final moved = player!.state.position - before - elapsed.elapsed;
+      expect(moved.inMilliseconds / 1000, closeTo(seconds, 1.5));
+      expect(player!.state.playing, isTrue);
+    }
+
     await tester.dragFrom(video.center, const Offset(0, -90));
     await pumpFor(800);
     expect(find.byType(FullscreenInheritedWidget), findsOneWidget);
     expect(player!.state.playing, isTrue);
 
-    await tester.tapAt(tester.getCenter(find.byType(Video).last));
+    await tapAt(tester.getCenter(find.byType(Video).last));
     await pumpFor(500);
     await tester.tap(button);
     await pumpFor(800);
     expect(find.byType(FullscreenInheritedWidget), findsNothing);
+
+    // 끝나면 표시가 나오고, 다시 보기를 누르면 소리까지 처음부터 다시 재생된다.
+    expect(find.text('재생이 끝났어요'), findsNothing);
+    await player!.seek(const Duration(seconds: 58));
+    final ending = Stopwatch()..start();
+    while (find.text('재생이 끝났어요').evaluate().isEmpty) {
+      if (ending.elapsed > const Duration(seconds: 15)) fail('끝난 표시가 안 나옴');
+      await pumpFor(100);
+    }
+    for (var i = 0; i < 2; i++) {
+      await tapAt(video.center + const Offset(150, 0));
+      await pumpFor(100);
+    }
+    await pumpFor(1000);
+    expect(find.text('재생이 끝났어요'), findsOneWidget);
+    await tester.tap(find.text('다시 보기'));
+    await pumpFor(2500);
+    expect(find.text('재생이 끝났어요'), findsNothing);
+    expect(player!.state.playing, isTrue);
+    expect(player!.state.position.inSeconds, inInclusiveRange(1, 5));
+    final native = player!.platform! as NativePlayer;
+    expect(await native.getProperty('current-tracks/audio/id'), isNotEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 1));
   });

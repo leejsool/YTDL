@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'widgets/pill_button.dart';
+
 /// 앱의 색과 모양. 영화관 모드처럼 검은 바탕 위에 그리는 곳은 밝은 화면에서도 [Brightness.dark] 를 쓴다.
 ThemeData ytdlTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
@@ -27,9 +29,9 @@ ThemeData ytdlTheme(Brightness brightness) {
             ? const Color(0xFF392B56)
             : const Color(0xFFF1EBFF),
       );
-  final shape = RoundedRectangleBorder(
-    borderRadius: BorderRadius.circular(10),
-  );
+  // 단추는 모두 PillButton 과 같은 모양(알약 + 그라데이션)이다. TextButton 과 IconButton 은 글자 선택 메뉴,
+  // 알림 띠, 영상 조작 막대도 쓰므로 여기서 바꾸지 않고 화면에서 PillButton 을 쓴다.
+  const shape = RoundedRectangleBorder(borderRadius: pillRadius);
   return ThemeData(
     useMaterial3: true,
     colorScheme: scheme,
@@ -46,13 +48,20 @@ ThemeData ytdlTheme(Brightness brightness) {
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         shape: shape,
-        minimumSize: const Size(48, 46),
+        minimumSize: const Size(48, 40),
+        padding: const EdgeInsets.symmetric(horizontal: 18),
+        backgroundBuilder: pillBackground(
+          base: (colors, _) => colors.primary,
+        ),
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         shape: shape,
-        side: BorderSide(color: scheme.outlineVariant),
+        minimumSize: const Size(48, 40),
+        padding: const EdgeInsets.symmetric(horizontal: 18),
+        side: BorderSide.none, // 테두리는 바탕과 함께 그린다
+        backgroundBuilder: pillBackground(),
       ),
     ),
     inputDecorationTheme: InputDecorationThemeData(

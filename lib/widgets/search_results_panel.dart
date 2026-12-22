@@ -95,9 +95,10 @@ class SearchResultsPanel extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.all(8),
               child: Center(
-                child: TextButton(
+                child: PillButton(
                   onPressed: loadingMore ? null : onMore,
-                  child: Text(loadingMore ? '더 찾는 중…' : '결과 더 보기'),
+                  label: Text(loadingMore ? '더 찾는 중…' : '결과 더 보기'),
+                  accent: true,
                 ),
               ),
             ),
@@ -112,12 +113,12 @@ class SearchResultsPanel extends StatelessWidget {
     final buttons = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        IconButton(
+        PillButton(
           tooltip: '재생 탭에서 보기',
-          visualDensity: VisualDensity.compact,
           onPressed: () => onPlay(e),
-          icon: const Icon(Icons.play_circle_outline),
+          icon: const Icon(Icons.play_circle_outline, size: 20),
         ),
+        const SizedBox(width: 6),
         _addButton(e, MediaKind.audio),
         const SizedBox(width: 6),
         _addButton(e, MediaKind.video),

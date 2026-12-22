@@ -4,7 +4,9 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../theme.dart';
 import '../util/time_format.dart';
+import 'pill_button.dart';
 
 /// 플랫폼에 맞는 조작 막대. 폰은 [TouchVideoControls], PC 는 media_kit 의 것을 쓴다.
 /// 보통 화면에서는 손가락으로 위로 쓸면 전체 화면이 된다.
@@ -12,15 +14,30 @@ import '../util/time_format.dart';
 /// media_kit 의 폰용 조작 막대(MaterialVideoControls)는 숨어 있을 때 아래쪽(단추 줄 높이만큼)과 가장자리에서
 /// 누르기를 받지 않는다. 폰 세로 화면에서는 영상의 아래 1/3 이 그 자리라, 전체 화면 단추가 있던 곳을
 /// 눌러도 아무 일이 없다. 그 범위는 바꿀 수 없어서 폰용은 직접 그린다.
-Widget videoControls(VideoState state) => Builder(
+///
+/// 영상이 끝나면 [VideoEndCover] 를 보여 준다. 다음 영상으로 바로 넘어가는 중이면([hasNext]) 보이지 않는다.
+Widget videoControls(VideoState state, {bool Function()? hasNext}) => Builder(
   builder: (context) {
     final touch = switch (Theme.of(context).platform) {
       TargetPlatform.android || TargetPlatform.iOS => true,
       _ => false,
     };
-    final controls = touch
-        ? _PlayerTouchControls(state: state)
-        : AdaptiveVideoControls(state);
+    final player = state.widget.controller.player;
+    final controls = StreamBuilder<bool>(
+      stream: player.stream.completed,
+      initialData: player.state.completed,
+      builder: (context, snapshot) {
+        final ended = (snapshot.data ?? false) && !(hasNext?.call() ?? false);
+        return VideoEndCover(
+          ended: ended,
+          // 끝난 뒤의 play 는 처음부터 다시 재생한다.
+          onReplay: () => unawaited(player.play()),
+          child: touch
+              ? _PlayerTouchControls(state: state, ended: ended)
+              : AdaptiveVideoControls(state),
+        );
+      },
+    );
     if (isFullscreen(context)) return controls;
     return SwipeUpDetector(
       onSwipeUp: () => unawaited(enterFullscreen(context)),
@@ -28,6 +45,70 @@ Widget videoControls(VideoState state) => Builder(
     );
   },
 );
+
+/// 영상이 끝나면([ended]) 화면을 어둡게 하고 끝났다는 글과 다시 보기 단추를 보여 준다.
+/// 어두운 막은 조작 막대([child]) 뒤에 깔아서 진행바와 전체 화면 단추는 그대로 쓸 수 있다.
+class VideoEndCover extends StatelessWidget {
+  const VideoEndCover({
+    super.key,
+    required this.ended,
+    required this.onReplay,
+    required this.child,
+  });
+
+  final bool ended;
+  final VoidCallback onReplay;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      IgnorePointer(
+        child: AnimatedOpacity(
+          opacity: ended ? 1 : 0,
+          duration: const Duration(milliseconds: 250),
+          child: const ColoredBox(color: Color(0xB3000000)),
+        ),
+      ),
+      child,
+      if (ended)
+        Center(
+          child: Material(
+            type: MaterialType.transparency,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IgnorePointer(
+                  child: Semantics(
+                    liveRegion: true,
+                    child: const Text(
+                      '재생이 끝났어요',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                // 전체 화면은 앱의 밝은 테마를 받으므로 어두운 단추를 직접 정한다.
+                Theme(
+                  data: ytdlTheme(Brightness.dark),
+                  child: PillButton(
+                    onPressed: onReplay,
+                    icon: const Icon(Icons.replay, size: 20),
+                    label: const Text('다시 보기'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+    ],
+  );
+}
 
 /// 손가락으로 위로 쓸면 [onSwipeUp] 을 부른다. 아래로 쓰는 것은 받지 않아 바깥 목록이 그대로 스크롤된다.
 class SwipeUpDetector extends StatelessWidget {
@@ -93,9 +174,12 @@ class _UpwardDragRecognizer extends VerticalDragGestureRecognizer {
 
 /// [TouchVideoControls] 에 플레이어와 단추([MaterialVideoControlsTheme])를 연결한다.
 class _PlayerTouchControls extends StatelessWidget {
-  const _PlayerTouchControls({required this.state});
+  const _PlayerTouchControls({required this.state, required this.ended});
 
   final VideoState state;
+
+  /// 끝난 화면에는 가운데에 다시 보기 단추가 있으므로 재생 단추를 뺀다.
+  final bool ended;
 
   @override
   Widget build(BuildContext context) {
@@ -117,9 +201,14 @@ class _PlayerTouchControls extends StatelessWidget {
                   : EdgeInsets.zero,
               position: () => player.state.position,
               duration: () => player.state.duration,
-              // 보통 화면에서는 예전처럼 눌러서 건너뛰지 않는다(스크롤하다 잘못 건너뛰지 않게).
-              onSeek: fullscreen ? (to) => unawaited(player.seek(to)) : null,
-              center: buffering
+              onSeek: (to) {
+                // 이미 끝난 영상을 끝으로 옮기면 끝났다는 표시만 사라진다.
+                if (ended && to >= player.state.duration) return;
+                unawaited(player.seek(to));
+              },
+              // 보통 화면에서는 쓸어서 건너뛰지 않는다(스크롤하다 잘못 건너뛰지 않게).
+              swipeSeek: fullscreen,
+              center: buffering || ended
                   ? const SizedBox.shrink()
                   : Row(
                       mainAxisSize: MainAxisSize.min,
@@ -153,7 +242,8 @@ class _PlayerTouchControls extends StatelessWidget {
 }
 
 /// 손가락용 조작 막대의 틀: 영상 어디를 눌러도 단추를 보이거나 숨기고, 3초 뒤 저절로 숨긴다.
-/// [onSeek] 이 있으면 양옆을 두 번 눌러 10초씩, 옆으로 쓸어서도 건너뛴다.
+/// [onSeek] 이 있으면 가운데보다 오른쪽을 두 번 눌러 +5초, 왼쪽을 두 번 눌러 -5초로 간다.
+/// [swipeSeek] 도 켜면 옆으로 쓸어서도 건너뛴다.
 class TouchVideoControls extends StatefulWidget {
   const TouchVideoControls({
     super.key,
@@ -163,6 +253,7 @@ class TouchVideoControls extends StatefulWidget {
     this.position,
     this.duration,
     this.onSeek,
+    this.swipeSeek = false,
   });
 
   final Widget center;
@@ -171,6 +262,7 @@ class TouchVideoControls extends StatefulWidget {
   final Duration Function()? position;
   final Duration Function()? duration;
   final ValueChanged<Duration>? onSeek;
+  final bool swipeSeek;
 
   static const hideAfter = Duration(seconds: 3);
 
@@ -180,7 +272,7 @@ class TouchVideoControls extends StatefulWidget {
 
 class _TouchVideoControlsState extends State<TouchVideoControls> {
   static const _fade = Duration(milliseconds: 300);
-  static const _step = Duration(seconds: 10);
+  static const _step = Duration(seconds: 5);
 
   /// 화면 끝에서 시작한 쓸기는 시스템의 뒤로 가기이므로 건너뛰기로 보지 않는다.
   static const _edge = 24.0;
@@ -193,6 +285,9 @@ class _TouchVideoControlsState extends State<TouchVideoControls> {
   /// 다 숨은 뒤에는 단추를 화면에서 빼 눌리지 않게 한다.
   bool _mounted = false;
   Timer? _hide;
+
+  /// 두 번 누르기를 기다리는 중. 첫 번째 누르기로 막 나타난 단추가 두 번째 누르기를 가로채지 않게 한다.
+  Timer? _tapHold;
 
   Duration? _lastTap;
   int _lastSide = 0;
@@ -207,6 +302,7 @@ class _TouchVideoControlsState extends State<TouchVideoControls> {
   @override
   void dispose() {
     _hide?.cancel();
+    _tapHold?.cancel();
     _targetTimer?.cancel();
     super.dispose();
   }
@@ -217,6 +313,15 @@ class _TouchVideoControlsState extends State<TouchVideoControls> {
       if (_visible) _mounted = true;
     });
     _restartHide();
+    _holdButtons();
+  }
+
+  void _holdButtons() {
+    if (widget.onSeek == null) return;
+    _tapHold?.cancel();
+    _tapHold = Timer(kDoubleTapTimeout, () {
+      if (mounted) setState(() => _tapHold = null);
+    });
   }
 
   void _restartHide() {
@@ -245,16 +350,10 @@ class _TouchVideoControlsState extends State<TouchVideoControls> {
   // GestureDetector 의 onDoubleTap 을 쓰면 한 번 누르기가 0.3초 늦어지므로 직접 센다.
   Duration _clock = Duration.zero;
   void _onTapUp(TapUpDetails details, double width) {
-    final x = details.localPosition.dx;
-    final side = x < width / 3
-        ? -1
-        : x > width * 2 / 3
-        ? 1
-        : 0;
+    final side = details.localPosition.dx < width / 2 ? -1 : 1;
     final last = _lastTap;
     final again =
         widget.onSeek != null &&
-        side != 0 &&
         side == _lastSide &&
         last != null &&
         _clock - last < kDoubleTapTimeout;
@@ -268,6 +367,7 @@ class _TouchVideoControlsState extends State<TouchVideoControls> {
     if (_target == null) _toggle();
     final to = _clamp((_target ?? _now) + _step * side);
     setState(() => _target = to);
+    _holdButtons();
     widget.onSeek!(to);
     _clearTargetSoon();
   }
@@ -301,7 +401,7 @@ class _TouchVideoControlsState extends State<TouchVideoControls> {
   @override
   Widget build(BuildContext context) {
     final target = _target;
-    final seek = widget.onSeek != null;
+    final seek = widget.onSeek != null && widget.swipeSeek;
     return LayoutBuilder(
       builder: (context, box) => Material(
         type: MaterialType.transparency,
@@ -333,7 +433,7 @@ class _TouchVideoControlsState extends State<TouchVideoControls> {
                   ? const SizedBox.expand()
                   : IgnorePointer(
                       // 사라지는 중에 누르면 단추가 눌리지 않고 다시 나타난다.
-                      ignoring: !_visible,
+                      ignoring: !_visible || _tapHold != null,
                       child: Listener(
                         // 단추나 진행바를 만지는 동안에는 숨기지 않는다.
                         onPointerDown: (_) => _hide?.cancel(),
