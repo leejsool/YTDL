@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ytdl/backend/backend.dart';
 import 'package:ytdl/models.dart';
+import 'package:ytdl/screens/app_shell.dart';
+import 'package:ytdl/state/update_reminder.dart';
 import 'package:ytdl/util/app_update.dart';
 import 'package:ytdl/widgets/app_update_panel.dart';
 
@@ -127,6 +130,116 @@ void main() {
       await t.tap(find.text('업데이트 확인'));
       await t.pumpAndSettle();
       expect(find.text('연결 실패'), findsOneWidget);
+    });
+  });
+
+  group('일주일에 한 번 새 버전 확인', () {
+    var now = DateTime(2026, 1, 1);
+    var calls = 0;
+    var tag = 'v1.0.1';
+    var offline = false;
+    final updater = AppUpdater(
+      fetchJson: (_) async {
+        calls++;
+        if (offline) throw UpdateException('연결 실패');
+        return _release(tag, _all);
+      },
+    );
+    UpdateReminder reminder([Backend? backend]) =>
+        UpdateReminder(backend ?? _Fake(), updater: updater, now: () => now);
+
+    setUp(() {
+      now = DateTime(2026, 1, 1);
+      calls = 0;
+      tag = 'v1.0.1';
+      offline = false;
+      SharedPreferences.setMockInitialValues({});
+      PackageInfo.setMockInitialValues(
+        appName: 'ytdl',
+        packageName: 'com.ytdl.ytdl',
+        version: '1.0.0',
+        buildNumber: '1',
+        buildSignature: '',
+      );
+    });
+
+    test('처음 켜면 확인하고, 다시 켜도 7일이 지나야 또 확인한다', () async {
+      final first = reminder();
+      await first.checkIfDue();
+      expect(first.available?.version, '1.0.1');
+      first.dismiss();
+      expect(first.available, isNull);
+
+      now = now.add(const Duration(days: 6, hours: 23));
+      await reminder().checkIfDue();
+      expect(calls, 1);
+
+      // 켜 둔 채로 일주일이 지나도 확인하고, 닫았던 안내를 다시 보여 준다.
+      now = now.add(const Duration(hours: 1));
+      await first.checkIfDue();
+      expect(calls, 2);
+      expect(first.available?.version, '1.0.1');
+    });
+
+    test('최신이면 알리지 않고, 다음 확인은 일주일 뒤다', () async {
+      tag = 'v1.0.0';
+      final r = reminder();
+      await r.checkIfDue();
+      expect(r.available, isNull);
+      now = now.add(const Duration(days: 1));
+      await reminder().checkIfDue();
+      expect(calls, 1);
+    });
+
+    test('실패하면 일주일을 기다리지 않되, 한 시간 안에는 다시 하지 않는다', () async {
+      offline = true;
+      final r = reminder();
+      await r.checkIfDue();
+      await r.checkIfDue();
+      expect(calls, 1);
+      expect(r.available, isNull);
+      offline = false;
+      now = now.add(const Duration(hours: 1));
+      await r.checkIfDue();
+      expect(r.available?.version, '1.0.1');
+    });
+
+    test('기기 시계를 되돌렸으면 다시 확인한다', () async {
+      await reminder().checkIfDue();
+      now = now.subtract(const Duration(days: 30));
+      await reminder().checkIfDue();
+      expect(calls, 2);
+    });
+
+    for (final width in [360.0, 1280.0]) {
+      testWidgets('켜면 안내가 뜨고, 누르면 업데이트 창이 열린다 ($width)', (t) async {
+        t.view.devicePixelRatio = 1;
+        t.view.physicalSize = Size(width, 800);
+        addTearDown(t.view.reset);
+        await t.pumpWidget(
+          MaterialApp(home: AppShell(backend: _Fake(), updater: updater)),
+        );
+        await t.pumpAndSettle();
+        expect(find.text('새 버전(v1.0.1)이 나왔어요'), findsOneWidget);
+        await t.tap(find.text('업데이트'));
+        await t.pumpAndSettle();
+        expect(find.text('새 버전(v1.0.1)이 나왔어요'), findsNothing);
+        expect(find.text('앱 업데이트'), findsOneWidget);
+        expect(find.text('고친 점'), findsOneWidget);
+        expect(find.text('업데이트'), findsOneWidget);
+        expect(calls, 1);
+        expect(t.takeException(), isNull);
+      });
+    }
+
+    testWidgets('나중에 하기를 누르면 안내가 사라진다', (t) async {
+      await t.pumpWidget(
+        MaterialApp(home: AppShell(backend: _Fake(), updater: updater)),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('나중에 하기'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('나왔어요'), findsNothing);
     });
   });
 }

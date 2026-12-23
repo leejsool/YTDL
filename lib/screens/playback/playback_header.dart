@@ -111,84 +111,11 @@ class PlaybackHeader extends StatelessWidget {
         ),
       ),
     );
-    Widget button(PlaybackSection value, IconData icon, String title) {
-      final selected = !channelOpen && value == section;
-      final fg = selected ? colors.surface : colors.onSurface;
-      // 좁은 화면의 단추는 아이콘 아래에 글자가 있어, 글자가 모서리에 걸리지 않게 덜 둥글게 한다.
-      final radius = width < 720 ? BorderRadius.circular(14) : pillRadius;
-      final shape = RoundedRectangleBorder(borderRadius: radius);
-      final background = pillBackground(
-        base: (colors, _) => selected ? colors.onSurface : null,
-        radius: radius,
-      );
-      if (width < 720) {
-        return Expanded(
-          flex: switch (value) {
-            PlaybackSection.later => 6,
-            PlaybackSection.recommendations ||
-            PlaybackSection.subscriptions => 3,
-            _ => 5,
-          },
-          child: TextButton(
-            style: TextButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 2),
-              minimumSize: const Size(0, 48),
-              foregroundColor: fg,
-              shape: shape,
-              backgroundBuilder: background,
-            ),
-            onPressed: () => onSelect(value),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 18),
-                const SizedBox(height: 3),
-                FittedBox(
-                  child: Text(title, style: const TextStyle(fontSize: 12)),
-                ),
-              ],
-            ),
-          ),
-        );
-      }
-      return TextButton.icon(
-        style: TextButton.styleFrom(
-          foregroundColor: fg,
-          shape: shape,
-          backgroundBuilder: background,
-          minimumSize: const Size(36, 40),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-        ),
-        onPressed: () => onSelect(value),
-        icon: Icon(icon, size: 18),
-        label: Text(title),
-      );
-    }
-
-    final buttons = [
-      button(
-        PlaybackSection.recommendations,
-        Icons.auto_awesome_outlined,
-        '추천',
-      ),
-      button(PlaybackSection.explore, Icons.explore_outlined, '둘러보기'),
-      button(PlaybackSection.subscriptions, Icons.subscriptions_outlined, '구독'),
-      button(
-        PlaybackSection.favorites,
-        Icons.star_outline,
-        PlaybackLibrary.favorites,
-      ),
-      button(PlaybackSection.playlists, Icons.playlist_play, '재생목록'),
-      button(
-        PlaybackSection.later,
-        Icons.watch_later_outlined,
-        PlaybackLibrary.later,
-      ),
-      button(PlaybackSection.history, Icons.history, '재생이력'),
-    ];
-    final sections = width < 720
-        ? Row(spacing: 3, children: buttons)
-        : Wrap(spacing: 6, children: buttons);
+    final sections = _SectionBar(
+      stacked: width < 720,
+      selected: channelOpen ? null : section,
+      onSelect: onSelect,
+    );
     if (height < 185) {
       return SizedBox(height: math.min(height, 46), child: search);
     }
@@ -200,9 +127,158 @@ class PlaybackHeader extends StatelessWidget {
               children: [
                 Expanded(child: search),
                 const SizedBox(width: 24),
-                sections,
+                SizedBox(width: 700, child: sections),
               ],
             ),
+    );
+  }
+}
+
+/// 섹션 단추를 하나의 막대에 같은 폭으로 나란히 놓는다. 고른 칸만 짙게 칠한다.
+class _SectionBar extends StatelessWidget {
+  const _SectionBar({
+    required this.stacked,
+    required this.selected,
+    required this.onSelect,
+  });
+
+  /// 좁은 화면에서는 아이콘 아래에, 넓은 화면에서는 아이콘 옆에 글자를 놓는다.
+  final bool stacked;
+  final PlaybackSection? selected;
+  final ValueChanged<PlaybackSection> onSelect;
+
+  /// 칸마다 (이름, 좁은 화면용 두 글자, 넓은 화면용). 글자 수를 맞춰 칸이 고르게 보이게 한다.
+  static const _items = [
+    (
+      PlaybackSection.recommendations,
+      Icons.auto_awesome_outlined,
+      '추천',
+      '추천',
+      '추천',
+    ),
+    (PlaybackSection.explore, Icons.explore_outlined, '둘러보기', '탐색', '둘러보기'),
+    (
+      PlaybackSection.subscriptions,
+      Icons.subscriptions_outlined,
+      '구독',
+      '구독',
+      '구독',
+    ),
+    (
+      PlaybackSection.favorites,
+      Icons.star_outline,
+      PlaybackLibrary.favorites,
+      '즐찾',
+      '즐겨찾기',
+    ),
+    (PlaybackSection.playlists, Icons.playlist_play, '재생목록', '목록', '재생목록'),
+    (
+      PlaybackSection.later,
+      Icons.watch_later_outlined,
+      PlaybackLibrary.later,
+      '나중',
+      '나중에',
+    ),
+    (PlaybackSection.history, Icons.history, '재생이력', '이력', '재생이력'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final barRadius = BorderRadius.circular(12);
+    final cellRadius = BorderRadius.circular(8);
+    const barPadding = 4.0;
+    const iconGap = 6.0;
+    final iconSize = stacked ? 20.0 : 18.0;
+    final style = Theme.of(context).textTheme.labelLarge!
+        .copyWith(fontSize: stacked ? 13 : 14, letterSpacing: 0);
+
+    return LayoutBuilder(
+      builder: (context, box) {
+        // 글자가 칸보다 넓으면 단추마다 따로가 아니라 모두 같은 크기로 줄인다.
+        final cell = (box.maxWidth - barPadding * 2) / _items.length;
+        final room = cell - 4 - (stacked ? 0 : iconSize + iconGap);
+        final measure = TextPainter(
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+          maxLines: 1,
+        );
+        var longest = 1.0;
+        for (final (_, _, _, short, long) in _items) {
+          measure
+            ..text = TextSpan(text: stacked ? short : long, style: style)
+            ..layout();
+          longest = math.max(longest, measure.width);
+        }
+        measure.dispose();
+        final fitted = style.copyWith(
+          fontSize: style.fontSize! * math.min(1, room / longest),
+        );
+
+        Widget item(
+          PlaybackSection value,
+          IconData icon,
+          String name,
+          String title,
+        ) {
+          final on = value == selected;
+          final label = Text(
+            title,
+            semanticsLabel: name,
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.visible,
+          );
+          return Expanded(
+            child: Semantics(
+              selected: on,
+              child: TextButton(
+                style: TextButton.styleFrom(
+                  padding: EdgeInsets.symmetric(vertical: stacked ? 5 : 0),
+                  minimumSize: Size(0, stacked ? 50 : 38),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  foregroundColor: on ? colors.surface : colors.onSurface,
+                  textStyle: fitted,
+                  shape: RoundedRectangleBorder(borderRadius: cellRadius),
+                  backgroundBuilder: on
+                      ? pillBackground(
+                          base: (colors, _) => colors.onSurface,
+                          radius: cellRadius,
+                        )
+                      : null,
+                ),
+                onPressed: () => onSelect(value),
+                child: Flex(
+                  direction: stacked ? Axis.vertical : Axis.horizontal,
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  spacing: stacked ? 3 : iconGap,
+                  children: [
+                    Icon(icon, size: iconSize),
+                    label,
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
+        return DecoratedBox(
+          decoration: pillDecoration(colors, radius: barRadius),
+          child: Material(
+            type: MaterialType.transparency,
+            child: Padding(
+              padding: const EdgeInsets.all(barPadding),
+              child: Row(
+                children: [
+                  for (final (value, icon, name, short, long) in _items)
+                    item(value, icon, name, stacked ? short : long),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

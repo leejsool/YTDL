@@ -35,6 +35,9 @@ class WatchPanel extends StatelessWidget {
     required this.onEngaged,
     required this.onNext,
     required this.onPrevious,
+    this.onNearEnd,
+    this.prepared,
+    this.initialHeight,
     required this.onChannel,
     required this.onDownload,
     required this.onSaveToList,
@@ -69,6 +72,13 @@ class WatchPanel extends StatelessWidget {
   final VoidCallback onEngaged;
   final VoidCallback? onNext;
   final VoidCallback? onPrevious;
+  final VoidCallback? onNearEnd;
+
+  /// 정보를 조회하는 동안 미리 준비해 둔 플레이어.
+  final PreparedPlayer? prepared;
+
+  /// 옵션에서 고른 처음 화질. null 이면 기기에 맞춘다.
+  final int? initialHeight;
   final VoidCallback onChannel;
   final VoidCallback onDownload;
   final VoidCallback onSaveToList;
@@ -107,6 +117,9 @@ class WatchPanel extends StatelessWidget {
             onEngaged: onEngaged,
             onNext: onNext,
             onPrevious: onPrevious,
+            onNearEnd: onNearEnd,
+            prepared: prepared,
+            initialHeight: initialHeight,
           )
         : Column(
             children: [

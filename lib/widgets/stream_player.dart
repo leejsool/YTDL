@@ -1,17 +1,51 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../models.dart';
+import '../util/keyframes.dart';
 import '../util/preview_media.dart';
 import '../util/stream_proxy.dart';
+import 'delayed_spinner.dart';
 import 'pill_button.dart';
 import 'pip_host.dart';
 import 'touch_video_controls.dart';
+
+/// 영상 주소를 조회하는 동안 미리 만들어 두는 플레이어. mpv 와 그림을 그릴 텍스처를 준비하는 데
+/// 0.3초(앱을 켜고 처음에는 1초 안팎)가 걸려서, 주소가 온 뒤에 만들면 그만큼 늦게 시작한다.
+class PreparedPlayer {
+  PreparedPlayer._(String title)
+    : player = Player(
+        configuration: PlayerConfiguration(title: title, logLevel: StreamPlayer.debugLogLevel),
+      ) {
+    video = VideoController(player);
+  }
+
+  /// libmpv 를 읽은 뒤에만 켠다(main). 꺼져 있으면(위젯 테스트) [create] 가 아무것도 만들지 않는다.
+  static bool enabled = false;
+
+  static PreparedPlayer? create() => enabled ? PreparedPlayer._('YTDL') : null;
+
+  final Player player;
+  late final VideoController video;
+
+  /// [StreamPlayer] 가 가져갔다. 그 뒤로는 그쪽에서 정리한다.
+  bool get taken => _taken;
+  bool _taken = false;
+
+  /// 아무도 가져가지 않았으면 정리한다.
+  void release() {
+    if (_taken) return;
+    _taken = true;
+    unawaited(player.dispose());
+  }
+}
 
 /// 유튜브 영상을 받지 않고 앱 안에서 바로 보여 주는 플레이어.
 ///
@@ -28,13 +62,19 @@ class StreamPlayer extends StatefulWidget {
     this.onEngaged,
     this.onNext,
     this.onPrevious,
+    this.onNearEnd,
+    this.prepared,
     this.resumeRequest = 0,
     this.reload,
     this.theater = false,
     this.onTheater,
+    this.initialHeight,
   });
 
   final MediaInfo info;
+
+  /// 처음 고르는 화질. null 이면 기기에 맞춘다([defaultHeight]).
+  final int? initialHeight;
 
   /// 영화관 모드(플레이어를 화면 너비만큼 크게)로 보이는 중인지. 단추 모양만 바꾼다.
   final bool theater;
@@ -56,14 +96,26 @@ class StreamPlayer extends StatefulWidget {
   final VoidCallback? onEngaged;
   final VoidCallback? onNext;
   final VoidCallback? onPrevious;
+
+  /// 끝나기 30초 전에 한 번 부른다(다음 영상 준비용).
+  final VoidCallback? onNearEnd;
+
+  /// 미리 준비한 플레이어. 없거나 이미 쓴 것이면 새로 만든다.
+  final PreparedPlayer? prepared;
   final int resumeRequest;
 
   /// 테스트에서 재생 상태(위치·소리 트랙)를 확인하려고 새로 만든 플레이어를 넘겨받는다.
   @visibleForTesting
   static void Function(Player player)? debugOnPlayer;
 
-  /// 처음 고르는 화질. 폰은 데이터·배터리를 생각해 720p, PC 는 1080p.
-  static int get defaultHeight => Platform.isAndroid ? 720 : 1080;
+  /// 이 기기에 맞춘 처음 화질([autoPlaybackHeight]). 창을 나눠 써도 같도록 앱 창이 아니라 기기 화면 크기로 정한다.
+  static int get defaultHeight {
+    final display = WidgetsBinding.instance.platformDispatcher.views.first.display;
+    return autoPlaybackHeight(
+      android: Platform.isAndroid,
+      shortestSide: display.size.shortestSide / display.devicePixelRatio,
+    );
+  }
 
   /// mpv 가 알리는 기록의 수준. 테스트에서 원인을 볼 때만 올린다.
   @visibleForTesting
@@ -78,19 +130,23 @@ class StreamPlayer extends StatefulWidget {
 }
 
 class _StreamPlayerState extends State<StreamPlayer> {
-  late final Player _player = Player(
-    configuration: PlayerConfiguration(
-      title: widget.info.title,
-      logLevel: StreamPlayer.debugLogLevel,
-    ),
-  );
-  late final VideoController _video = VideoController(_player);
+  late final PreparedPlayer _prepared = _takePlayer();
+  Player get _player => _prepared.player;
+  VideoController get _video => _prepared.video;
+
+  PreparedPlayer _takePlayer() {
+    final given = widget.prepared;
+    return (given == null || given.taken ? PreparedPlayer._(widget.info.title) : given).._taken = true;
+  }
+
   StreamSubscription<String>? _errors;
   StreamSubscription<String>? _refused;
   StreamSubscription<bool>? _bufferingSub;
   StreamSubscription<bool>? _completedSub;
   StreamSubscription<bool>? _playingSub;
   StreamSubscription<Duration>? _watchSub;
+  StreamSubscription<Duration>? _nearEndSub;
+  StreamSubscription<Duration>? _videoEndSub;
   final _videoKey = GlobalKey<VideoState>();
 
   /// mpv 가 받아 둔 게 모자라 기다리는 중(건너뛴 직후 등). 스피너는 [_opening] 과 합쳐 하나만 보인다.
@@ -98,7 +154,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
 
   /// 지금 재생에 쓰는 정보. 주소를 새로 받으면 바뀐다.
   late MediaInfo _info = widget.info;
-  late int _height = StreamPlayer.defaultHeight;
+  late int _height = widget.initialHeight ?? StreamPlayer.defaultHeight;
   VideoStream? _stream;
   bool _opening = true;
   String? _error;
@@ -112,6 +168,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
   String? _videoUrl;
   String? _audioUrl;
   VoidCallback? _cancelPreconnect;
+  StreamProxy? _proxy;
 
   /// 영상과 소리를 순서대로 열며 현재 단계의 실패만 받는다.
   Completer<String>? _openFailed;
@@ -171,6 +228,16 @@ class _StreamPlayerState extends State<StreamPlayer> {
         widget.onEngaged?.call();
       });
     }
+    _nearEndSub = _player.stream.position.listen((position) {
+      final length = _player.state.duration;
+      if (_opening || widget.onNearEnd == null || !_player.state.playing ||
+          length <= Duration.zero || length - position > const Duration(seconds: 30)) {
+        return;
+      }
+      unawaited(_nearEndSub?.cancel());
+      widget.onNearEnd?.call();
+    });
+    _videoEndSub = _player.stream.position.listen(_checkVideoEnd);
     _completedSub = _player.stream.completed.listen((done) async {
       if (!done || _disposed || _opening || _recovering || _error != null ||
           !widget.active || widget.onNext == null) {
@@ -244,11 +311,60 @@ class _StreamPlayerState extends State<StreamPlayer> {
     unawaited(_refused?.cancel());
     unawaited(_completedSub?.cancel());
     unawaited(_watchSub?.cancel());
+    unawaited(_nearEndSub?.cancel());
+    unawaited(_videoEndSub?.cancel());
+    _skipTimer?.cancel();
     unawaited(_bufferingSub?.cancel());
     unawaited(_player.dispose());
     _quality.dispose();
     super.dispose();
   }
+
+  /// 조금씩 건너뛰는 중인 목표 위치. 플레이어 위치는 늦게 바뀌므로 이어서 누르면 여기에 더한다.
+  Duration? _skipTarget;
+  Timer? _skipTimer;
+
+  /// 키보드로 [step] 만큼 앞이나 뒤로 간다.
+  void _skipBy(Duration step) {
+    if (_opening || _error != null) return;
+    final end = _player.state.duration;
+    var to = (_skipTarget ?? _player.state.position) + step;
+    if (to < Duration.zero) to = Duration.zero;
+    if (to > end) to = end;
+    // 이미 끝난 영상을 끝으로 옮기면 끝났다는 표시만 사라진다.
+    if (_player.state.completed && to >= end) return;
+    _skipTarget = to;
+    _skipTimer?.cancel();
+    _skipTimer = Timer(const Duration(milliseconds: 700), () => _skipTarget = null);
+    _skipTo(to);
+  }
+
+  /// 조금 떨어진 [to] 로 간다. 바로 옆에 키프레임이 있으면 그 자리로 맞춰 금방 다시 재생한다([snapToKeyframe]).
+  /// 진행바로 고른 위치는 맞추지 않고 정확히 간다.
+  void _skipTo(Duration to) {
+    final frames = _videoUrl == null ? const <Duration>[] : _proxy?.keyframesOf(_videoUrl!);
+    unawaited(_player.seek(snapToKeyframe(frames ?? const [], _player.state.position, to)));
+  }
+
+  /// media_kit 의 기본 단축키에서 건너뛰기만 [_skipBy] 로 바꾼다(일부만 바꿀 수 없어 모두 적는다).
+  /// 화살표는 기본이 2초지만 두 번 누르기와 같은 5초로 한다.
+  late final _shortcuts = <ShortcutActivator, VoidCallback>{
+    const SingleActivator(LogicalKeyboardKey.mediaPlay): _player.play,
+    const SingleActivator(LogicalKeyboardKey.mediaPause): _player.pause,
+    const SingleActivator(LogicalKeyboardKey.mediaPlayPause): _player.playOrPause,
+    const SingleActivator(LogicalKeyboardKey.space): _player.playOrPause,
+    const SingleActivator(LogicalKeyboardKey.keyJ): () => _skipBy(const Duration(seconds: -10)),
+    const SingleActivator(LogicalKeyboardKey.keyI): () => _skipBy(const Duration(seconds: 10)),
+    const SingleActivator(LogicalKeyboardKey.arrowLeft): () => _skipBy(const Duration(seconds: -5)),
+    const SingleActivator(LogicalKeyboardKey.arrowRight): () => _skipBy(const Duration(seconds: 5)),
+    const SingleActivator(LogicalKeyboardKey.arrowUp): () => _changeVolume(5),
+    const SingleActivator(LogicalKeyboardKey.arrowDown): () => _changeVolume(-5),
+    const SingleActivator(LogicalKeyboardKey.keyF): () => _videoKey.currentState?.toggleFullscreen(),
+    const SingleActivator(LogicalKeyboardKey.escape): () => _videoKey.currentState?.exitFullscreen(),
+  };
+
+  void _changeVolume(double by) =>
+      unawaited(_player.setVolume((_player.state.volume + by).clamp(0.0, 100.0)));
 
   /// 유튜브가 지금 쓰는 스트림을 거절했거나 소리를 못 붙였다.
   /// 소리 쪽이면([sound]) 소리 없이 계속 재생되지 않게 새 주소를 받는 동안 멈춘다.
@@ -260,6 +376,44 @@ class _StreamPlayerState extends State<StreamPlayer> {
       if (!failed.isCompleted) failed.complete(message);
     } else if (!_opening) {
       unawaited(_fail(message, pause: sound));
+    }
+  }
+
+  final _sinceVideoCheck = Stopwatch()..start();
+  bool _checkingVideoEnd = false;
+
+  /// 영상 스트림이 중간에 끊겼는데 소리만 앞서 가고 있지 않은지 본다.
+  ///
+  /// mpv 는 끊긴 스트림을 10초 남짓 다시 연결해 보다가 안 되면 오류 없이 "영상이 끝났다"고 보고, 화면은 멈춘 채
+  /// 소리만 계속 낸다. 받아 둔 영상을 다 봤으면 소리도 멈추고, 새 주소로 그 자리부터 이어 본다.
+  Future<void> _checkVideoEnd(Duration position) async {
+    if (_checkingVideoEnd || _opening || _error != null || !_player.state.playing ||
+        _sinceVideoCheck.elapsedMilliseconds < 200 ||
+        position < _player.state.buffer - const Duration(milliseconds: 500)) {
+      return;
+    }
+    final native = _player.platform;
+    if (native is! NativePlayer) return;
+    _checkingVideoEnd = true;
+    _sinceVideoCheck.reset();
+    final gen = _openGen;
+    try {
+      final raw = await native.getProperty('demuxer-cache-state');
+      if (raw.isEmpty || !mounted || gen != _openGen || _opening || _error != null || !_player.state.playing) return;
+      final cache = jsonDecode(raw);
+      if (cache is! Map<String, dynamic> ||
+          !videoRanOut(cache, position: position, duration: _player.state.duration)) {
+        return;
+      }
+      if (_recovering) {
+        // 새 주소는 이미 받는 중이다([_fail]). 다 받으면 지금 자리부터 다시 연다.
+        setState(() => _opening = true);
+        await _player.pause();
+      } else {
+        await _fail('영상이 중간에 끊겼어요.');
+      }
+    } finally {
+      _checkingVideoEnd = false;
     }
   }
 
@@ -357,7 +511,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
     VoidCallback? cancel;
     try {
       // 유튜브를 직접 읽지 않고 앱 안의 중계 서버를 거친다(끊김·속도 제한 대비, [StreamProxy]).
-      final proxy = await StreamProxy.instance;
+      final proxy = _proxy = await StreamProxy.instance;
       if (_disposed || gen != _openGen) return;
       _refused ??= proxy.refused.listen((url) {
         if (url == _videoUrl || url == _audioUrl) {
@@ -378,6 +532,12 @@ class _StreamPlayerState extends State<StreamPlayer> {
         // 진행바로 건너뛰면 mpv 는 앞쪽 키프레임부터 누른 자리까지 풀어 간다. 유튜브 영상은 키프레임이 5~6초에
         // 하나라 1080p60 이면 300장 넘게 풀어야 하는데, 그 사이 장면은 버려도 되게 해서 20~30% 빨리 다시 재생한다.
         await native.setProperty('hr-seek-framedrop', 'yes');
+      }
+      final width = stream.width;
+      if (Platform.isWindows && width != null) {
+        // 그림 크기를 미리 알려 준다. 모르면 media_kit 이 첫 장면을 그리는 스레드에서 mpv 에 크기를 물어보는데,
+        // mpv 는 그 장면이 그려지기를 기다리는 중이라 서로 기다리다 0.2초 뒤에야 풀린다.
+        await _video.setSize(width: width, height: stream.height);
       }
       if (_disposed || gen != _openGen) return;
       // 영상 파일이 열린 뒤에야 바깥 소리 트랙을 붙일 수 있다(mpv 의 audio-add).
@@ -428,6 +588,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
   /// 보통 화면에서는 조작 막대의 받는 중 스피너 대신 [build] 의 스피너 하나만 보인다(겹쳐 두 개가 뜨지 않게).
   /// 전체 화면은 다른 화면이라 이 위젯의 스피너가 안 보이므로 조작 막대 것을 그대로 쓴다.
   static Widget _noIndicator(BuildContext context) => const SizedBox.shrink();
+  static Widget _fullscreenIndicator(BuildContext context) => const DelayedSpinner();
 
   /// 영상 아래쪽 조작 막대(PC 는 마우스를 올리면, 폰은 누르면 보인다)에 단추를 더한다.
   ///  - 보통 화면: 영화관 모드 단추([StreamPlayer.onTheater] 가 있을 때). 화질은 플레이어 아래 줄에서 고른다.
@@ -473,6 +634,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
         ],
       ),
       fullscreen: kDefaultMaterialVideoControlsThemeDataFullscreen.copyWith(
+        bufferingIndicatorBuilder: _fullscreenIndicator,
         bottomButtonBar: [
           const MaterialPositionIndicator(),
           const Spacer(),
@@ -483,6 +645,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
       ),
       child: MaterialDesktopVideoControlsTheme(
         normal: kDefaultMaterialDesktopVideoControlsThemeData.copyWith(
+          keyboardShortcuts: _shortcuts,
           bufferingIndicatorBuilder: _noIndicator,
           bottomButtonBar: [
             ...desktopLeft,
@@ -495,6 +658,8 @@ class _StreamPlayerState extends State<StreamPlayer> {
           ],
         ),
         fullscreen: kDefaultMaterialDesktopVideoControlsThemeDataFullscreen.copyWith(
+          keyboardShortcuts: _shortcuts,
+          bufferingIndicatorBuilder: _fullscreenIndicator,
           bottomButtonBar: [...desktopLeft, quality, desktopFullscreen],
         ),
         child: video,
@@ -527,6 +692,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
                       controls: (state) => videoControls(
                         state,
                         hasNext: () => widget.active && widget.onNext != null,
+                        onSkip: _skipTo,
                       ),
                     ),
                   ),
@@ -539,7 +705,10 @@ class _StreamPlayerState extends State<StreamPlayer> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (_opening || _buffering) const CircularProgressIndicator(color: Colors.white),
+                        if (_opening)
+                          const CircularProgressIndicator(color: Colors.white)
+                        else if (_buffering)
+                          const DelayedSpinner(),
                         if (_status != null)
                           Padding(
                             padding: const EdgeInsets.only(top: 10),
@@ -640,6 +809,18 @@ class _StreamPlayerState extends State<StreamPlayer> {
       ],
     );
   }
+}
+
+/// mpv 의 `demuxer-cache-state`([cache])로 볼 때, 영상이 끝나기 전에 스트림이 끊겼고 받아 둔 것도 다 봤는지.
+@visibleForTesting
+bool videoRanOut(Map<String, dynamic> cache, {required Duration position, required Duration duration}) {
+  if (cache['eof'] != true) return false;
+  double seconds(Duration d) => d.inMicroseconds / Duration.microsecondsPerSecond;
+  final at = seconds(position);
+  // 받아 둔 것이 하나도 없으면(끊긴 곳으로 건너뛰었을 때) 값이 없다.
+  final end = (cache['cache-end'] as num?)?.toDouble() ?? at;
+  // 원래 소리보다 조금 일찍 끝나는 영상도 있다.
+  return end < seconds(duration) - 3 && at >= end - .1;
 }
 
 /// 화질 단추가 보는 값: 고를 수 있는 높이들, 지금 높이, 지금 고를 수 있는지(여는 중이면 못 고른다).

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'keyframes.dart';
 import 'youtube_http.dart';
 
 /// 앱 안에서 영상을 볼 때 플레이어(mpv)가 유튜브 스트림을 직접 읽지 않고 거쳐 가는 작은 중계 서버(127.0.0.1).
@@ -23,6 +25,7 @@ class StreamProxy {
   final HttpServer _server;
   final Map<String, Uri> _targets = {};
   final _waiting = <String, _FirstRequest>{};
+  final _keyframes = <String, List<Duration>>{};
   int _next = 0;
   final _refused = StreamController<String>.broadcast();
 
@@ -38,6 +41,13 @@ class StreamProxy {
 
   /// mpv 쪽으로 이만큼 보낼 때마다 다 받아 갈 때까지 기다린다(요청 하나가 메모리에 쌓아 두는 양의 한도).
   static const _flushEvery = 1024 * 1024;
+
+  /// [register] 가 돌려준 주소의 키프레임 시각들. 플레이어가 파일 앞부분을 읽을 때 같이 읽어 둔다.
+  /// 아직 모르거나 시각표가 없는 형식(webm)이면 비어 있다.
+  List<Duration> keyframesOf(String url) => _keyframes[Uri.parse(url).pathSegments.first] ?? const [];
+
+  /// 키프레임 시각표를 찾으려고 모아 볼 앞부분의 한도(3시간짜리 영상도 30KB 안팎이다).
+  static const _headLimit = 256 * 1024;
 
   /// [url] 을 이 서버를 거쳐 읽는 주소로 바꾼다.
   String register(String url, {bool preconnect = false}) {
@@ -57,6 +67,7 @@ class StreamProxy {
       final old = _targets.keys.first;
       _cancel(old);
       _targets.remove(old);
+      _keyframes.remove(old);
     }
     return 'http://127.0.0.1:${_server.port}/$id';
   }
@@ -141,6 +152,8 @@ class StreamProxy {
       var pos = start;
       var failures = 0;
       var unflushed = 0;
+      // 파일 앞부분을 지나보내면서 키프레임 시각표를 읽는다.
+      var head = start == 0 && !_keyframes.containsKey(id) ? BytesBuilder(copy: false) : null;
       while (pos <= end && !gone) {
         final chunkEnd = _chunkEnd(pos).clamp(pos, end);
         final HttpClientResponse up;
@@ -173,6 +186,12 @@ class StreamProxy {
             final room = chunkEnd - pos + 1;
             if (part.length > room) part = part.sublist(0, room);
             res.add(part);
+            if (head != null) {
+              head.add(part);
+              final frames = readKeyframes(head.toBytes());
+              if (frames != null && _targets.containsKey(id)) _keyframes[id] = frames;
+              if (frames != null || head.length > _headLimit) head = null;
+            }
             pos += part.length;
             sent += part.length;
             unflushed += part.length;

@@ -136,6 +136,21 @@ void main() {
     expect(ranges, contains('bytes=${StreamProxy.chunkSize}-${2 * StreamProxy.chunkSize - 1}'));
   });
 
+  test('영상 앞부분을 지나보내며 키프레임 시각을 읽어 둔다', () async {
+    final head = File('test/fixtures/bbb_299_head.mp4').readAsBytesSync();
+    final video = Uint8List.fromList([...head, ...data.sublist(0, 200000)]);
+    final server = await _fakeYoutube(video);
+    addTearDown(() => server.close(force: true));
+    final url = proxy.register('http://127.0.0.1:${server.port}/videoplayback?clen=${video.length}');
+    expect(proxy.keyframesOf(url), isEmpty);
+    expect((await _get(url, range: 'bytes=0-')).$3, video);
+    expect(proxy.keyframesOf(url), hasLength(123));
+    // mp4 가 아니면 비어 있다.
+    final other = proxy.register(up('clen=${data.length}'));
+    await _get(other, range: 'bytes=0-');
+    expect(proxy.keyframesOf(other), isEmpty);
+  });
+
   test('건너뛰기(중간부터 범위 요청)와 크기 모를 때(clen 없음)', () async {
     final url = proxy.register(up('mime=audio%2Fwebm'));
     const from = 5 * 1024 * 1024 + 7;

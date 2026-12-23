@@ -6,6 +6,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../theme.dart';
 import '../util/time_format.dart';
+import 'delayed_spinner.dart';
 import 'pill_button.dart';
 
 /// 플랫폼에 맞는 조작 막대. 폰은 [TouchVideoControls], PC 는 media_kit 의 것을 쓴다.
@@ -15,8 +16,13 @@ import 'pill_button.dart';
 /// 누르기를 받지 않는다. 폰 세로 화면에서는 영상의 아래 1/3 이 그 자리라, 전체 화면 단추가 있던 곳을
 /// 눌러도 아무 일이 없다. 그 범위는 바꿀 수 없어서 폰용은 직접 그린다.
 ///
+/// [onSkip] 은 두 번 눌러 조금 건너뛸 때 부른다(없으면 정확한 위치로 옮긴다).
 /// 영상이 끝나면 [VideoEndCover] 를 보여 준다. 다음 영상으로 바로 넘어가는 중이면([hasNext]) 보이지 않는다.
-Widget videoControls(VideoState state, {bool Function()? hasNext}) => Builder(
+Widget videoControls(
+  VideoState state, {
+  bool Function()? hasNext,
+  ValueChanged<Duration>? onSkip,
+}) => Builder(
   builder: (context) {
     final touch = switch (Theme.of(context).platform) {
       TargetPlatform.android || TargetPlatform.iOS => true,
@@ -33,7 +39,7 @@ Widget videoControls(VideoState state, {bool Function()? hasNext}) => Builder(
           // 끝난 뒤의 play 는 처음부터 다시 재생한다.
           onReplay: () => unawaited(player.play()),
           child: touch
-              ? _PlayerTouchControls(state: state, ended: ended)
+              ? _PlayerTouchControls(state: state, ended: ended, onSkip: onSkip)
               : AdaptiveVideoControls(state),
         );
       },
@@ -174,9 +180,14 @@ class _UpwardDragRecognizer extends VerticalDragGestureRecognizer {
 
 /// [TouchVideoControls] 에 플레이어와 단추([MaterialVideoControlsTheme])를 연결한다.
 class _PlayerTouchControls extends StatelessWidget {
-  const _PlayerTouchControls({required this.state, required this.ended});
+  const _PlayerTouchControls({
+    required this.state,
+    required this.ended,
+    this.onSkip,
+  });
 
   final VideoState state;
+  final ValueChanged<Duration>? onSkip;
 
   /// 끝난 화면에는 가운데에 다시 보기 단추가 있으므로 재생 단추를 뺀다.
   final bool ended;
@@ -206,6 +217,12 @@ class _PlayerTouchControls extends StatelessWidget {
                 if (ended && to >= player.state.duration) return;
                 unawaited(player.seek(to));
               },
+              onSkip: onSkip == null
+                  ? null
+                  : (to) {
+                      if (ended && to >= player.state.duration) return;
+                      onSkip!(to);
+                    },
               // 보통 화면에서는 쓸어서 건너뛰지 않는다(스크롤하다 잘못 건너뛰지 않게).
               swipeSeek: fullscreen,
               center: buffering || ended
@@ -231,7 +248,7 @@ class _PlayerTouchControls extends StatelessWidget {
                 child: Center(
                   child:
                       theme.bufferingIndicatorBuilder?.call(context) ??
-                      const CircularProgressIndicator(color: Colors.white),
+                      const DelayedSpinner(),
                 ),
               ),
           ],
@@ -253,6 +270,7 @@ class TouchVideoControls extends StatefulWidget {
     this.position,
     this.duration,
     this.onSeek,
+    this.onSkip,
     this.swipeSeek = false,
   });
 
@@ -262,6 +280,9 @@ class TouchVideoControls extends StatefulWidget {
   final Duration Function()? position;
   final Duration Function()? duration;
   final ValueChanged<Duration>? onSeek;
+
+  /// 두 번 눌러 건너뛸 때 [onSeek] 대신 부른다.
+  final ValueChanged<Duration>? onSkip;
   final bool swipeSeek;
 
   static const hideAfter = Duration(seconds: 3);
@@ -368,7 +389,7 @@ class _TouchVideoControlsState extends State<TouchVideoControls> {
     final to = _clamp((_target ?? _now) + _step * side);
     setState(() => _target = to);
     _holdButtons();
-    widget.onSeek!(to);
+    (widget.onSkip ?? widget.onSeek!)(to);
     _clearTargetSoon();
   }
 

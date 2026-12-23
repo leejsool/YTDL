@@ -8,6 +8,7 @@ import '../backend/gain_args.dart';
 class AppSettings extends ChangeNotifier {
   static const _kAudio = 'set_audioFormat';
   static const _kHeight = 'set_maxHeight';
+  static const _kPlayback = 'set_playbackHeight';
   static const _kLufs = 'set_lufs';
   static const _kReencode = 'set_videoReencode';
   static const _kTheater = 'set_theaterMode';
@@ -22,8 +23,12 @@ class AppSettings extends ChangeNotifier {
   /// null = 최고 화질.
   static const videoHeights = <int?>[null, 1080, 720, 480, 360];
 
+  /// 앱에서 바로 볼 때 처음 화질. null = 자동(기기에 맞춤).
+  static const playbackHeights = <int?>[null, 1080, 720, 480, 360];
+
   String _audioFormat = 'mp3';
   int? _maxHeight = 1080;
+  int? _playbackHeight;
   int _lufs = defaultLufs;
 
   /// 영상 편집의 기본 저장 방식. false = 빠르게(복사), true = 정확하게(다시 인코딩).
@@ -36,6 +41,7 @@ class AppSettings extends ChangeNotifier {
   bool get theaterMode => _theaterMode;
   String get audioFormat => _audioFormat;
   int? get maxHeight => _maxHeight;
+  int? get playbackHeight => _playbackHeight;
   int get targetLufs => _lufs;
 
   Future<void> load() async {
@@ -47,6 +53,8 @@ class AppSettings extends ChangeNotifier {
         final h = prefs.getInt(_kHeight) ?? 0;
         _maxHeight = h == 0 ? null : h;
       }
+      final playback = prefs.getInt(_kPlayback);
+      if (playbackHeights.contains(playback)) _playbackHeight = playback;
       _lufs = (prefs.getInt(_kLufs) ?? defaultLufs).clamp(minLufs, maxLufs);
       _videoReencode = prefs.getBool(_kReencode) ?? false;
       _theaterMode = prefs.getBool(_kTheater) ?? false;
@@ -67,6 +75,13 @@ class AppSettings extends ChangeNotifier {
     _maxHeight = v;
     notifyListeners();
     await _save((p) => p.setInt(_kHeight, v ?? 0));
+  }
+
+  Future<void> setPlaybackHeight(int? v) async {
+    if (v == _playbackHeight || !playbackHeights.contains(v)) return;
+    _playbackHeight = v;
+    notifyListeners();
+    await _save((p) => v == null ? p.remove(_kPlayback) : p.setInt(_kPlayback, v));
   }
 
   Future<void> setVideoReencode(bool v) async {

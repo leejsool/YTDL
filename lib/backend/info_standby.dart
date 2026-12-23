@@ -12,6 +12,9 @@ class InfoStandby {
   bool? _playback;
   int _updating = 0;
 
+  /// 답은 냈지만 아직 꺼지는 중인 프로세스들. 엔진 파일을 바꾸기 전에 다 꺼질 때까지 기다린다.
+  final _closing = <Future<void>>{};
+
   static List<String> args(bool playback) => [
     '--no-playlist',
     '--extractor-args',
@@ -69,6 +72,7 @@ class InfoStandby {
     _updating++;
     try {
       await _release();
+      await Future.wait(_closing.toList());
       return await update();
     } finally {
       _updating--;
@@ -89,13 +93,29 @@ class InfoStandby {
     try {
       process.stdin.add(utf8.encode('$url\n'));
       const decoder = Utf8Decoder(allowMalformed: true);
-      final logs = await Future.wait([
-        process.stdout.transform(decoder).join(),
+      final out = StringBuffer();
+      final answered = Completer<String>();
+      final stdoutDone = process.stdout.transform(decoder).transform(const LineSplitter()).forEach((line) {
+        out.writeln(line);
+        if (line.startsWith('{') && !answered.isCompleted) answered.complete(line);
+      });
+      final finished = Future.wait<Object?>([
+        stdoutDone,
         process.stderr.transform(decoder).join(),
-        process.stdin.close().then((_) => ''),
-      ], eagerError: true);
-      final code = await process.exitCode;
-      return ProcessResult(process.pid, code, logs[0], logs[1]);
+        process.stdin.close(),
+      ], eagerError: true).then((logs) async =>
+          ProcessResult(process.pid, await process.exitCode, out.toString(), logs[1]! as String));
+      // yt-dlp 는 JSON 한 줄을 내놓은 뒤 꺼지는 데 1초 가까이 걸린다. 그 줄이 오면 기다리지 않고 바로 쓴다.
+      final result = await Future.any([
+        finished,
+        answered.future.then((line) => ProcessResult(process.pid, 0, line, '')),
+      ]);
+      late final Future<void> closing;
+      closing = finished
+          .then<void>((_) {}, onError: (_) {})
+          .whenComplete(() => _closing.remove(closing));
+      _closing.add(closing);
+      return result;
     } on IOException {
       process.kill();
       await process.exitCode;

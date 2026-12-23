@@ -531,18 +531,18 @@ void main() {
     expect(find.text(first.title), findsNothing);
     expect(backend.hotRequests, 0);
 
-    await tap('둘러보기');
+    await tap('탐색');
     expect(find.text(hot.title), findsOneWidget);
     expect(find.text(second.title), findsNothing);
-    await tap('재생이력');
+    await tap('이력');
     expect(find.text(first.title), findsOneWidget);
-    await tap('둘러보기');
+    await tap('탐색');
     expect(backend.hotRequests, 1);
     await tester.tap(find.byTooltip('새로고침'));
     await tester.pumpAndSettle();
     expect(backend.hotRequests, 2);
 
-    await tap('재생이력');
+    await tap('이력');
     await tap('기록 삭제');
     await tap('삭제');
     expect(find.text('재생한 영상이 여기에 쌓여요.'), findsOneWidget);
@@ -560,7 +560,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('재생'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('둘러보기'));
+    await tester.tap(find.text('탐색'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), first.url);
     await tester.tap(find.byTooltip('검색'));
@@ -742,7 +742,7 @@ void main() {
       expect(backend.downloads, [(first.url, MediaKind.video)]);
       await tap(find.text('재생'));
       await tap(find.text('닫기'));
-      for (final label in ['즐겨찾기', '나중에 볼 영상']) {
+      for (final label in width < 720 ? ['즐찾', '나중'] : ['즐겨찾기', '나중에']) {
         await tap(find.text(label).first);
         expect(find.text(first.title), findsOneWidget);
       }

@@ -6,9 +6,10 @@ import '../widgets/app_update_panel.dart';
 import '../widgets/edit_media_icon.dart';
 import '../widgets/pill_button.dart';
 import '../widgets/sliding_choice.dart';
+import '../widgets/stream_player.dart';
 import '../widgets/video_save_mode_choice.dart';
 
-/// 옵션 탭: 저장 폴더, 기본 음원 형식, 기본 영상 화질, 자동 음량 수준.
+/// 옵션 탭: 저장 폴더, 기본 음원 형식, 기본 영상 화질, 재생 화질, 자동 음량 수준.
 class OptionsPage extends StatefulWidget {
   const OptionsPage({super.key, required this.backend, required this.settings});
 
@@ -123,6 +124,25 @@ class _OptionsPageState extends State<OptionsPage> {
                       labelBuilder: (height) =>
                           height == null ? '최고' : '${height}p',
                       onChanged: settings.setMaxHeight,
+                    ),
+                  ),
+                ),
+                _section(
+                  theme,
+                  icon: const Icon(Icons.hd_outlined),
+                  title: '재생 화질',
+                  hint:
+                      '재생 탭에서 영상을 열 때 처음 화질이에요. 자동은 이 기기에서 '
+                      '${StreamPlayer.defaultHeight}p예요. 바꾸면 다음에 여는 영상부터 적용돼요.',
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 392),
+                    child: SlidingChoice<int?>(
+                      key: const Key('playbackHeight'),
+                      values: AppSettings.playbackHeights,
+                      value: settings.playbackHeight,
+                      labelBuilder: (height) =>
+                          height == null ? '자동' : '${height}p',
+                      onChanged: settings.setPlaybackHeight,
                     ),
                   ),
                 ),

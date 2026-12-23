@@ -9,12 +9,20 @@ import 'pill_button.dart';
 
 /// 옵션 탭의 "앱 정보": 현재 버전을 보여 주고, 새 버전을 확인해 받아서 설치한다.
 class AppUpdatePanel extends StatefulWidget {
-  const AppUpdatePanel({super.key, required this.backend, this.updater});
+  const AppUpdatePanel({
+    super.key,
+    required this.backend,
+    this.updater,
+    this.found,
+  });
 
   final Backend backend;
 
   /// 테스트에서 가짜를 넣는다. 비우면 GitHub 릴리스를 본다.
   final AppUpdater? updater;
+
+  /// 이미 찾아 둔 새 버전. 있으면 다시 확인하지 않고 바로 업데이트 단추를 보여 준다.
+  final UpdateInfo? found;
 
   @override
   State<AppUpdatePanel> createState() => _AppUpdatePanelState();
@@ -26,8 +34,8 @@ class _AppUpdatePanelState extends State<AppUpdatePanel> {
   late final AppUpdater _updater = widget.updater ?? AppUpdater();
 
   String? _current;
-  _Phase _phase = _Phase.idle;
-  UpdateInfo? _info;
+  late _Phase _phase = widget.found == null ? _Phase.idle : _Phase.available;
+  late UpdateInfo? _info = widget.found;
   double? _progress; // 0~1, 모르면 null
   String? _message;
 
@@ -171,6 +179,7 @@ class _AppUpdatePanelState extends State<AppUpdatePanel> {
                 : '내려받는 중… ${(_progress! * 100).round()}%',
             style: small,
           ),
+          Text('이 화면을 닫아도 계속 받고, 다 받으면 설치가 시작돼요.', style: small),
           const SizedBox(height: 10),
         ],
         if (_phase == _Phase.upToDate)

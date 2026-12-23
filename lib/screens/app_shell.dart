@@ -10,8 +10,11 @@ import '../state/video_catalog.dart';
 import 'playback_page.dart';
 import '../state/app_state.dart';
 import '../state/download_queue.dart';
+import '../state/update_reminder.dart';
+import '../util/app_update.dart';
 import '../widgets/edit_media_icon.dart';
 import '../widgets/pill_button.dart';
+import '../widgets/update_banner.dart';
 import 'edit_page.dart';
 import '../state/settings.dart';
 import 'home_page.dart';
@@ -21,9 +24,12 @@ import 'video_edit_page.dart';
 
 /// 화면 폭에 맞춰 메뉴를 배치하고 각 탭의 상태를 유지한다.
 class AppShell extends StatefulWidget {
-  const AppShell({super.key, required this.backend});
+  const AppShell({super.key, required this.backend, this.updater});
 
   final Backend backend;
+
+  /// 테스트에서 가짜를 넣는다. 비우면 GitHub 릴리스를 본다.
+  final AppUpdater? updater;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -47,6 +53,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   );
 
   late final _catalog = VideoCatalog(widget.backend);
+  late final _updates = UpdateReminder(widget.backend, updater: widget.updater);
   final _home = GlobalKey<HomePageState>();
   final _playback = GlobalKey<PlaybackPageState>();
 
@@ -107,7 +114,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) => _syncStandby();
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _syncStandby();
+    // 앱을 끄지 않고 며칠씩 켜 두는 경우에도 일주일마다 확인한다.
+    if (state == AppLifecycleState.resumed) unawaited(_updates.checkIfDue());
+  }
 
   void _syncStandby() {
     final state = WidgetsBinding.instance.lifecycleState;
@@ -138,6 +149,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_restoreTab());
+    unawaited(_updates.checkIfDue());
     _recent.load();
     _videoRecent.load();
     _settings.load();
@@ -154,6 +166,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     _edit.dispose();
     _videoEdit.dispose();
     _queue.dispose();
+    _updates.dispose();
     _recent.dispose();
     _videoRecent.dispose();
     _settings.dispose();
@@ -334,7 +347,14 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                 ),
               ),
             ),
-            Expanded(child: body),
+            Expanded(
+              child: Column(
+                children: [
+                  UpdateBanner(reminder: _updates),
+                  Expanded(child: body),
+                ],
+              ),
+            ),
           ],
         ),
       ),

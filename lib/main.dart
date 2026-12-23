@@ -7,11 +7,13 @@ import 'backend/backend.dart';
 import 'screens/app_shell.dart';
 import 'theme.dart';
 import 'widgets/pip_host.dart';
+import 'widgets/stream_player.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   // 앱 안에서 유튜브 영상을 바로 볼 때 쓰는 플레이어(mpv).
   MediaKit.ensureInitialized();
+  PreparedPlayer.enabled = true;
   runApp(YtdlApp(backend: createBackend()));
 }
 

@@ -210,11 +210,13 @@ class VideoStream {
     required this.url,
     required this.height,
     required this.vcodec,
+    this.width,
     this.fps,
   });
 
   final String url;
   final int height;
+  final int? width;
   final String vcodec;
   final double? fps;
 
@@ -238,6 +240,7 @@ class VideoStream {
         VideoStream(
           url: f['url'].toString(),
           height: (f['height'] as num).round(),
+          width: (f['width'] as num?)?.round(),
           vcodec: f['vcodec'].toString(),
           fps: (f['fps'] as num?)?.toDouble(),
         ),
@@ -263,6 +266,11 @@ VideoStream? pickPlaybackVideo(List<VideoStream> streams, int maxHeight) {
   if (fit.isNotEmpty) return fit.first;
   return ([...pool]..sort((a, b) => a.height.compareTo(b.height))).first;
 }
+
+/// 앱에서 바로 볼 때 처음 고르는 화질. 폰은 데이터·배터리를 생각해 720p, 태블릿과 PC 는 1080p.
+/// [shortestSide] 는 기기 화면의 짧은 쪽(dp). Android 는 600dp 부터 태블릿으로 본다.
+int autoPlaybackHeight({required bool android, required double shortestSide}) =>
+    android && shortestSide < 600 ? 720 : 1080;
 
 /// 화질 선택 메뉴에 보여 줄 높이 목록(높은 순, 중복 없음). AV1 만 있는 높이는 빼되 다른 게 없으면 넣는다.
 List<int> playbackHeights(List<VideoStream> streams) {

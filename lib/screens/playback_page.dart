@@ -10,6 +10,7 @@ import '../util/youtube_url.dart';
 import '../widgets/discovery_sliver.dart';
 import '../widgets/pill_button.dart';
 import '../widgets/playback_tile.dart';
+import '../widgets/stream_player.dart';
 import '../widgets/video_comments.dart';
 import 'playback/library_dialogs.dart';
 import 'playback/playback_header.dart';
@@ -61,6 +62,9 @@ class PlaybackPageState extends State<PlaybackPage> {
   int _resume = 0;
   GlobalKey _playerKey = GlobalKey();
 
+  /// 조회하는 동안 미리 준비하는 플레이어. [StreamPlayer] 가 가져가면 그쪽에서 정리한다.
+  PreparedPlayer? _prepared;
+
   // 다른 목록을 둘러보더라도 재생 중인 순서는 바뀌지 않는다.
   String? _playingList;
   List<PlaylistEntry>? _playingRemote;
@@ -92,6 +96,7 @@ class PlaybackPageState extends State<PlaybackPage> {
   @override
   void dispose() {
     widget.settings.removeListener(_update);
+    _dropPrepared();
     _library.dispose();
     _query.dispose();
     _scroll.dispose();
@@ -280,9 +285,16 @@ class PlaybackPageState extends State<PlaybackPage> {
     unawaited(_play(entry));
   }
 
+  void _dropPrepared() {
+    _prepared?.release();
+    _prepared = null;
+  }
+
   Future<void> _play(PlaylistEntry entry, {bool refresh = false}) async {
     final gen = ++_playGen;
     setState(() {
+      // 플레이어 준비(그림판·소리 장치)는 조회와 상관없으므로 기다리지 않고 같이 시작한다.
+      if (_prepared?.taken ?? true) _prepared = PreparedPlayer.create();
       _playerKey = GlobalKey();
       _current = entry;
       _playError = null;
@@ -298,15 +310,20 @@ class PlaybackPageState extends State<PlaybackPage> {
         _current = info.asEntry(fallback: entry);
         if (!info.canPlay) {
           _playError = '이 영상은 앱에서 재생할 수 없어요.';
+          _dropPrepared();
           return;
         }
       });
     } catch (e) {
-      if (mounted && gen == _playGen) setState(() => _playError = _message(e));
+      if (mounted && gen == _playGen) {
+        _dropPrepared();
+        setState(() => _playError = _message(e));
+      }
     }
   }
 
   void _close() {
+    _dropPrepared();
     setState(() {
       _playGen++;
       _current = null;
@@ -482,6 +499,12 @@ class PlaybackPageState extends State<PlaybackPage> {
         }
       },
       onNext: index >= 0 && index + 1 < sequence.length ? () => step(1) : null,
+      // 곧 저절로 넘어갈 영상의 주소를 미리 받아 둔다. 실패하면 넘어갈 때 다시 조회한다.
+      onNearEnd: index >= 0 && index + 1 < sequence.length
+          ? () => widget.catalog.play(sequence[index + 1].url).ignore()
+          : null,
+      prepared: _prepared,
+      initialHeight: widget.settings.playbackHeight,
       onPrevious: index > 0 ? () => step(-1) : null,
       onChannel: () => openChannel(video: video),
       onDownload: () => widget.onDownload(video),
