@@ -204,6 +204,23 @@ String? pickAudioUrlByCodec(List<dynamic>? formats, String codec) {
   return best?['url'].toString();
 }
 
+/// 두 주소가 같은 파일인지. 유튜브는 조회할 때마다 다른 주소를 주지만 형식 번호·크기·만든 시각이 같으면
+/// 내용이 한 바이트도 다르지 않아서, 읽던 자리부터 다른 주소로 이어 받을 수 있다.
+bool isSameStream(String a, String b) {
+  final x = Uri.parse(a).queryParameters, y = Uri.parse(b).queryParameters;
+  return x['clen'] != null && ['itag', 'clen', 'lmt'].every((key) => x[key] == y[key]);
+}
+
+/// yt-dlp 의 `formats` 에 적힌, 주소가 열리는 시각(가장 늦은 것). 바로 열리면 null.
+DateTime? streamsAvailableAt(List<dynamic>? formats) {
+  final times = [
+    for (final f in formats ?? const [])
+      if (f is Map && f['available_at'] is num) f['available_at'] as num,
+  ];
+  if (times.isEmpty) return null;
+  return DateTime.fromMillisecondsSinceEpoch((times.reduce(math.max) * 1000).round());
+}
+
 /// 앱 안에서 바로 볼 때 쓰는 영상 전용 스트림 하나(소리는 따로 붙인다).
 class VideoStream {
   const VideoStream({

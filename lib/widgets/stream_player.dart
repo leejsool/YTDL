@@ -12,6 +12,7 @@ import '../models.dart';
 import '../util/keyframes.dart';
 import '../util/preview_media.dart';
 import '../util/stream_proxy.dart';
+import '../util/video_output_repair.dart';
 import 'delayed_spinner.dart';
 import 'pill_button.dart';
 import 'pip_host.dart';
@@ -82,7 +83,8 @@ class StreamPlayer extends StatefulWidget {
   /// 있으면 조작 막대의 전체 화면 단추 옆에 영화관 모드 단추를 둔다(넓은 화면에서만 준다).
   final VoidCallback? onTheater;
 
-  /// 유튜브가 스트림 주소를 거절하면(만료·막힘) 영상 정보를 새로 받아 오는 함수. 있으면 새 주소로 보던 곳부터 이어 본다.
+  /// 유튜브가 스트림 주소를 거절하면(만료·막힘) 영상 정보를 새로 받아 오는 함수. 있으면 새 주소로 이어 본다.
+  /// 보던 중이면 멈추지 않고 뒤에서 바꿔 끼우고([_StreamPlayerState._renewSource]), 그럴 수 없으면 보던 곳부터 다시 연다.
   final Future<MediaInfo> Function()? reload;
 
   /// 이 플레이어가 있는 탭이 보이는 중인지. 다른 탭으로 가면 멈춘다.
@@ -121,7 +123,7 @@ class StreamPlayer extends StatefulWidget {
   @visibleForTesting
   static MPVLogLevel debugLogLevel = MPVLogLevel.error;
 
-  /// 새 주소를 받아 다시 연 횟수(테스트에서 재생 시간을 잴 때 다시 열린 구간을 빼려고 쓴다).
+  /// 새 주소로 다시 연 횟수. 다시 열지 않고 바꿔 끼운 것은 세지 않는다(테스트에서 재생 시간을 잴 때 다시 열린 구간을 빼려고 쓴다).
   @visibleForTesting
   static int debugRecoveries = 0;
 
@@ -152,8 +154,11 @@ class _StreamPlayerState extends State<StreamPlayer> {
   /// mpv 가 받아 둔 게 모자라 기다리는 중(건너뛴 직후 등). 스피너는 [_opening] 과 합쳐 하나만 보인다.
   bool _buffering = false;
 
-  /// 지금 재생에 쓰는 정보. 주소를 새로 받으면 바뀐다.
+  /// 가장 최근에 받은 정보. 주소를 새로 받으면 바뀐다.
   late MediaInfo _info = widget.info;
+
+  /// 지금 재생을 열 때 쓴 정보. [_info] 와 다르면 그 뒤에 새 주소를 받아 둔 것이다.
+  MediaInfo? _opened;
   late int _height = widget.initialHeight ?? StreamPlayer.defaultHeight;
   VideoStream? _stream;
   bool _opening = true;
@@ -161,6 +166,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
 
   /// 여는 중에 스피너 아래에 보여 줄 설명(새 주소를 받는 중 등).
   String? _status;
+  static const _renewing = '유튜브에서 새 주소를 받는 중…';
   int _openGen = 0;
   bool _disposed = false;
 
@@ -170,12 +176,21 @@ class _StreamPlayerState extends State<StreamPlayer> {
   VoidCallback? _cancelPreconnect;
   StreamProxy? _proxy;
 
+  /// 여는 중인 위치. 다 열기 전에는 플레이어가 알리는 위치가 아직 0 일 수 있어서 이 값을 쓴다.
+  Duration? _openingAt;
+
+  late final VideoOutputWatcher _output;
+
   /// 영상과 소리를 순서대로 열며 현재 단계의 실패만 받는다.
   Completer<String>? _openFailed;
 
-  /// 새 주소 받기는 1분에 한 번까지만(계속 거절되면 되풀이하지 않고 알린다).
+  /// 새 주소로 다시 여는 중.
   bool _recovering = false;
-  DateTime? _lastRecovery;
+
+  /// 새 정보 받기. 재생하면서 뒤에서 받는 것과 다시 열려고 받는 것이 같은 조회를 나눠 쓴다.
+  /// 1분에 한 번까지만 한다(계속 거절되면 되풀이하지 않고 알린다).
+  Future<MediaInfo>? _reloading;
+  DateTime? _lastReload;
 
   /// 전체 화면의 화질 단추가 보는 값. 전체 화면은 다른 화면(route)에 따로 그려져서 이 위젯을 다시 그려도
   /// 따라 바뀌지 않으므로, 상태가 바뀔 때마다([setState]) 여기에 알린다.
@@ -197,6 +212,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
   void initState() {
     super.initState();
     StreamPlayer.debugOnPlayer?.call(_player);
+    _output = VideoOutputWatcher(_video, _repairOutput);
     if (Platform.isAndroid) {
       _syncPip();
       _playingSub = _player.stream.playing.listen((_) => _syncPip());
@@ -278,6 +294,16 @@ class _StreamPlayerState extends State<StreamPlayer> {
     if (old.active && !widget.active) unawaited(_player.pause());
     if (widget.active && old.resumeRequest != widget.resumeRequest && !_opening && _error == null) {
       unawaited(_player.play());
+    }
+  }
+
+  /// 화면이 바뀌면서 꼬인 영상 버퍼를 비우고 보던 자리부터 다시 읽는다([VideoOutputWatcher]).
+  Future<void> _repairOutput() async {
+    if (_disposed || _videoUrl == null) return;
+    try {
+      await restartFromHere(_player, _openingAt ?? _player.state.position);
+    } on AssertionError {
+      // 기다리는 사이에 플레이어를 닫았다.
     }
   }
 
@@ -417,14 +443,43 @@ class _StreamPlayerState extends State<StreamPlayer> {
     }
   }
 
+  /// 새 정보를 받는다. 이미 받는 중이면 그것을 같이 기다리고, 지금 받을 수 없으면 null.
+  Future<MediaInfo>? _reload() {
+    if (_reloading != null) return _reloading;
+    final reload = widget.reload;
+    final last = _lastReload;
+    if (reload == null || (last != null && DateTime.now().difference(last) < const Duration(minutes: 1))) return null;
+    _lastReload = DateTime.now();
+    return _reloading = () async {
+      try {
+        return _info = await reload().timeout(const Duration(seconds: 75));
+      } finally {
+        _reloading = null;
+      }
+    }();
+  }
+
+  /// 재생 중에 유튜브가 거절한 주소([refused]) 대신 쓸, 같은 파일의 새 주소. 중계 서버가 이걸로 이어 보내므로
+  /// 받아 둔 만큼 보는 사이에 오면 화면이 멈추지 않는다. 없으면 null(중계 서버가 거절을 알리고 [_fail] 이 다시 연다).
+  Future<StreamSource?> _renewSource(String refused, {required bool started}) async {
+    // 여는 중에 첫 요청부터 거절되면 기다리게 두지 않고 [_fail] 이 상황을 알리며 다시 연다.
+    if (_disposed || (_opening && !started)) return null;
+    // 다른 스트림 때문에 이미 새 정보를 받아 두었으면 그것을 쓴다.
+    var url = _info.addressLike(refused);
+    if (url == null || url == refused) {
+      final fresh = await _reload();
+      if (_disposed) return null;
+      url = fresh?.addressLike(refused);
+    }
+    return url == null || url == refused ? null : (url: url, openAt: _info.availableAt);
+  }
+
   /// 새 주소로 다시 열어 보고, 그럴 수 없으면 [message] 를 보여 준다.
   Future<void> _fail(String message, {bool pause = true, Duration? resumeAt}) async {
-    final reload = widget.reload;
-    final last = _lastRecovery;
-    if (reload == null ||
-        _recovering ||
-        (last != null && DateTime.now().difference(last) < const Duration(minutes: 1))) {
-      if (_recovering) return;
+    if (_recovering) return;
+    // 연 뒤에 새 정보를 받아 두었으면 또 받지 않고 그것으로 연다.
+    final renewed = identical(_info, _opened) ? _reload() : Future.value(_info);
+    if (renewed == null) {
       unawaited(_player.pause());
       if (mounted) {
         setState(() {
@@ -435,20 +490,18 @@ class _StreamPlayerState extends State<StreamPlayer> {
       return;
     }
     _recovering = true;
-    _lastRecovery = DateTime.now();
     StreamPlayer.debugRecoveries++;
     if (pause) unawaited(_player.pause());
     if (mounted) {
       setState(() {
         _opening = pause || _opening;
-        _status = '유튜브에서 새 주소를 받는 중…';
+        _status = _renewing;
       });
     }
     try {
       // 새 정보를 받는 동안에도 받아 둔 만큼은 계속 재생된다. 다 받은 뒤의 위치부터 이어 본다.
-      final fresh = await reload();
+      await renewed;
       if (_disposed) return;
-      _info = fresh;
       final at = resumeAt ?? _player.state.position;
       _recovering = false;
       await _open(at: at > Duration.zero ? at : null);
@@ -492,7 +545,8 @@ class _StreamPlayerState extends State<StreamPlayer> {
   Future<void> _open({Duration? at}) async {
     final gen = ++_openGen;
     _videoUrl = _audioUrl = null;
-    final info = _info;
+    _openingAt = at ?? Duration.zero;
+    final info = _opened = _info;
     final stream = pickPlaybackVideo(info.videoStreams, _height);
     final audio = info.previewAudioUrl;
     if (stream == null || audio == null) {
@@ -500,6 +554,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
         _opening = false;
         _error = '이 영상은 앱에서 재생할 수 없어요.';
       });
+      _openingAt = null;
       return;
     }
     setState(() {
@@ -518,9 +573,15 @@ class _StreamPlayerState extends State<StreamPlayer> {
           _streamFailed('유튜브가 영상 주소를 받아 주지 않아요(주소 만료 등).', sound: url == _audioUrl);
         }
       });
+      String register(String url, {bool preconnect = false}) => proxy.register(
+        url,
+        preconnect: preconnect,
+        openAt: info.availableAt,
+        renew: _renewSource,
+      );
       // mpv 에는 순서대로 붙이지만 두 연결의 DNS·TLS·첫 응답은 동시에 준비한다.
-      final videoUrl = _videoUrl = proxy.register(stream.url, preconnect: true);
-      final firstAudio = proxy.register(audio, preconnect: true);
+      final videoUrl = _videoUrl = register(stream.url, preconnect: true);
+      final firstAudio = register(audio, preconnect: true);
       cancel = _cancelPreconnect = () {
         proxy.cancelPreconnect(videoUrl);
         proxy.cancelPreconnect(firstAudio);
@@ -532,6 +593,8 @@ class _StreamPlayerState extends State<StreamPlayer> {
         // 진행바로 건너뛰면 mpv 는 앞쪽 키프레임부터 누른 자리까지 풀어 간다. 유튜브 영상은 키프레임이 5~6초에
         // 하나라 1080p60 이면 300장 넘게 풀어야 하는데, 그 사이 장면은 버려도 되게 해서 20~30% 빨리 다시 재생한다.
         await native.setProperty('hr-seek-framedrop', 'yes');
+        // 중계 서버가 새 주소를 받는 동안 연결을 끊지 않고 기다리게 한다. 멈춘 연결은 중계 서버가 알아챈다.
+        await native.setProperty('network-timeout', '${StreamProxy.mpvTimeout}');
       }
       final width = stream.width;
       if (Platform.isWindows && width != null) {
@@ -539,6 +602,8 @@ class _StreamPlayerState extends State<StreamPlayer> {
         // mpv 는 그 장면이 그려지기를 기다리는 중이라 서로 기다리다 0.2초 뒤에야 풀린다.
         await _video.setSize(width: width, height: stream.height);
       }
+      // Android 는 그림을 그릴 화면을 미리 만든다. 그동안에도 위의 두 연결은 계속 준비된다.
+      await _output.prepare(width: width, height: stream.height);
       if (_disposed || gen != _openGen) return;
       // 영상 파일이 열린 뒤에야 바깥 소리 트랙을 붙일 수 있다(mpv 의 audio-add).
       await _loadTrack(
@@ -548,7 +613,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
       final sources = [audio, info.alternateAudioUrl ?? audio];
       for (var attempt = 0; attempt < sources.length; attempt++) {
         if (_disposed || gen != _openGen) return;
-        final audioUrl = _audioUrl = attempt == 0 ? firstAudio : proxy.register(sources[attempt]);
+        final audioUrl = _audioUrl = attempt == 0 ? firstAudio : register(sources[attempt]);
         try {
           await _loadTrack(
             () => _player.setAudioTrack(AudioTrack.uri(audioUrl, title: '소리')),
@@ -562,6 +627,8 @@ class _StreamPlayerState extends State<StreamPlayer> {
           await Future<void>.delayed(const Duration(milliseconds: 300));
         }
       }
+      // 크기가 알려진 것과 달라 화면이 또 바뀌었으면 영상 버퍼를 정리한 뒤에 시작한다.
+      await _output.settled;
       if (_disposed || gen != _openGen) return;
       if (widget.active) await _player.play();
       if (mounted && gen == _openGen) setState(() => _opening = false);
@@ -571,7 +638,10 @@ class _StreamPlayerState extends State<StreamPlayer> {
       failure = '재생하지 못했어요: ${e.toString().replaceFirst('Exception: ', '')}';
     } finally {
       cancel?.call();
-      if (gen == _openGen) _cancelPreconnect = null;
+      if (gen == _openGen) {
+        _cancelPreconnect = null;
+        _openingAt = null;
+      }
     }
     if (failure != null) {
       if (!_disposed && gen == _openGen) await _fail(failure, resumeAt: at);
@@ -673,6 +743,8 @@ class _StreamPlayerState extends State<StreamPlayer> {
     final colors = theme.colorScheme;
     final heights = playbackHeights(_info.videoStreams);
     final current = _stream?.height;
+    // 뒤에서 새 주소를 받는 동안에는 받아 둔 것을 다 봐서 기다리게 됐을 때만 알린다.
+    final status = _status ?? (_buffering && _reloading != null ? _renewing : null);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -699,7 +771,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
                 ),
               ),
               // 여는 중(새 주소 받기 포함)과 받는 중의 스피너를 하나로 그린다. 조작 막대의 스피너는 꺼 두었다.
-              if ((_opening || _buffering || _status != null) && _error == null)
+              if ((_opening || _buffering || status != null) && _error == null)
                 IgnorePointer(
                   child: Center(
                     child: Column(
@@ -709,7 +781,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
                           const CircularProgressIndicator(color: Colors.white)
                         else if (_buffering)
                           const DelayedSpinner(),
-                        if (_status != null)
+                        if (status != null)
                           Padding(
                             padding: const EdgeInsets.only(top: 10),
                             child: DecoratedBox(
@@ -720,7 +792,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                                 child: Text(
-                                  _status!,
+                                  status,
                                   style: const TextStyle(color: Colors.white, fontSize: 12),
                                 ),
                               ),
@@ -749,7 +821,7 @@ class _StreamPlayerState extends State<StreamPlayer> {
                           const SizedBox(height: 10),
                           PillButton(
                             onPressed: () {
-                              _lastRecovery = null; // 직접 누르면 새 주소 받기도 다시 허용한다
+                              _lastReload = null; // 직접 누르면 새 주소 받기도 다시 허용한다
                               _open(at: _player.state.position);
                             },
                             icon: const Icon(Icons.refresh, size: 18),
@@ -771,7 +843,8 @@ class _StreamPlayerState extends State<StreamPlayer> {
               Icon(Icons.hd_outlined, size: 18, color: colors.onSurfaceVariant),
               if (heights.length > 1)
                 DropdownButton<int>(
-                  value: current,
+                  // 새로 받은 정보에 지금 보는 화질이 없을 수도 있다.
+                  value: heights.contains(current) ? current : null,
                   isDense: true,
                   underline: const SizedBox.shrink(),
                   style: theme.textTheme.labelLarge,

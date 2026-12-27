@@ -70,6 +70,23 @@ class _Backend extends Backend {
   }
 
   final requests = <String>[];
+  int directRequests = 0;
+  Future<MediaInfo?> Function()? direct;
+  @override
+  Future<MediaInfo?> fetchDirectInfo(String url) async {
+    directRequests++;
+    return direct?.call();
+  }
+
+  DateTime? published;
+  @override
+  Future<DateTime?> publishedAt(String id) async => published;
+
+  final standbys = <bool?>[];
+  @override
+  Future<void> setInfoStandby(bool enabled, {bool playback = false}) async =>
+      standbys.add(enabled ? playback : null);
+
   int playbackRequests = 0;
   Future<MediaInfo?> Function()? quick;
   @override
@@ -138,18 +155,86 @@ class _Backend extends Backend {
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  final playable = MediaInfo(
+    id: first.id,
+    title: first.title,
+    uploader: first.uploader,
+    url: first.url,
+    durationSeconds: 120,
+    previewAudioUrl: 'audio',
+    videoStreams: const [
+      VideoStream(url: 'video', height: 720, vcodec: 'avc1'),
+    ],
+  );
+
+  test('바로 묻는 조회는 엔진 준비나 진행 중인 전체 조회를 기다리지 않는다', () async {
+    final backend = _Backend()..direct = () async => playable;
+    final catalog = VideoCatalog(backend)..ready = Completer<void>().future;
+    expect(await catalog.play(first.url), same(playable));
+    expect(await catalog.play(first.url), same(playable));
+    expect(backend.directRequests, 1);
+    expect(backend.playbackRequests, 0);
+    expect(backend.requests, isEmpty);
+    // 다운로드용 전체 정보로 쓰지 않는다.
+    expect(catalog.cached(first.url), isNull);
+
+    final busy = _Backend()
+      ..direct = (() async => playable)
+      ..gate = Completer<void>();
+    final other = VideoCatalog(busy);
+    await other.prepare((_, _) {});
+    final full = other.fetch(first.url);
+    expect(await other.play(first.url), same(playable));
+    busy.gate!.complete();
+    expect(await other.play(first.url), same(playable));
+    expect(await other.play(first.url), same(await full));
+  });
+
+  test('재생 탭의 대기 엔진은 바로 묻는 조회가 안 될 때만 재생용으로 둔다', () async {
+    final backend = _Backend()..direct = () async => playable;
+    final catalog = VideoCatalog(backend);
+    await catalog.prepare((_, _) {});
+    backend.standbys.clear();
+    catalog.setStandby(true);
+    await catalog.play(first.url);
+    expect(backend.standbys, [false]);
+    backend.direct = null;
+    await catalog.play(second.url);
+    expect(backend.standbys, [false, true]);
+    await catalog.play('https://youtu.be/CCCCCCCCCCC');
+    expect(backend.standbys, [false, true]);
+    catalog.setStandby(null);
+    expect(backend.standbys, [false, true, null]);
+  });
+
+  test('바로 묻는 조회가 안 되면 진행 중인 전체 조회나 엔진의 재생용 조회를 쓴다', () async {
+    for (final direct in <Future<MediaInfo?> Function()?>[
+      null,
+      () async => throw const FormatException(),
+      () async => first.preview,
+    ]) {
+      final backend = _Backend()
+        ..direct = direct
+        ..quick = () async => playable;
+      final catalog = VideoCatalog(backend);
+      await catalog.prepare((_, _) {});
+      expect(await catalog.play(first.url), same(playable));
+      expect(backend.playbackRequests, 1);
+      expect(backend.requests, isEmpty);
+    }
+    final backend = _Backend()..gate = Completer<void>();
+    final catalog = VideoCatalog(backend);
+    await catalog.prepare((_, _) {});
+    final full = catalog.fetch(first.url);
+    final played = catalog.play(first.url);
+    await Future<void>.delayed(Duration.zero);
+    backend.gate!.complete();
+    expect(await played, same(await full));
+    expect(backend.playbackRequests, 0);
+    expect(backend.requests, [first.url]);
+  });
+
   test('재생용 조회를 공유하되 다운로드·주소 갱신에는 전체 정보를 쓴다', () async {
-    final playable = MediaInfo(
-      id: first.id,
-      title: first.title,
-      uploader: first.uploader,
-      url: first.url,
-      durationSeconds: 120,
-      previewAudioUrl: 'audio',
-      videoStreams: const [
-        VideoStream(url: 'video', height: 720, vcodec: 'avc1'),
-      ],
-    );
     final backend = _Backend()..quick = () async => playable;
     final catalog = VideoCatalog(backend);
     await catalog.prepare((_, _) {});

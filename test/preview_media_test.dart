@@ -211,4 +211,37 @@ void main() {
       expect(audioOnly.canPlay, isFalse);
     });
   });
+
+  test('새로 받은 정보에서 같은 파일의 주소를 찾고, 주소가 열리는 시각을 읽는다', () {
+    String address(int itag, {String host = 'a', int clen = 100, int lmt = 7}) =>
+        'https://$host/videoplayback?itag=$itag&clen=$clen&lmt=$lmt&sig=$host';
+    Map<String, dynamic> format(String url, {required bool video, num? opens}) => {
+      'format_id': Uri.parse(url).queryParameters['itag'],
+      'protocol': 'https',
+      'url': url,
+      'height': video ? 720 : null,
+      'vcodec': video ? 'avc1' : 'none',
+      'acodec': video ? 'none' : (url.contains('itag=251') ? 'opus' : 'mp4a.40.2'),
+      'available_at': ?opens,
+    };
+    final fresh = MediaInfo.fromJson({
+      'id': 'x',
+      'formats': [
+        format(address(136, host: 'b'), video: true, opens: 1798215266),
+        format(address(140, host: 'b'), video: false, opens: 1798215268),
+        format(address(251, host: 'b'), video: false),
+      ],
+      // 전체 조회는 미리듣기로 opus 를 고를 수 있다. 재생 중이던 m4a 도 찾아야 한다.
+      'requested_formats': [format(address(251, host: 'b'), video: false)],
+    }, 'u');
+    expect(fresh.previewAudioUrl, address(251, host: 'b'));
+    expect(fresh.addressLike(address(136)), address(136, host: 'b'));
+    expect(fresh.addressLike(address(140)), address(140, host: 'b'));
+    // 다시 만든 파일이거나 크기를 모르면 같은 자리라도 내용이 다를 수 있다.
+    expect(fresh.addressLike(address(136, lmt: 8)), isNull);
+    expect(fresh.addressLike(address(136, clen: 101)), isNull);
+    expect(fresh.addressLike(address(137)), isNull);
+    expect(isSameStream('https://a/1', 'https://a/1'), isFalse);
+    expect(fresh.availableAt!.millisecondsSinceEpoch, 1798215268000);
+  });
 }

@@ -68,6 +68,7 @@ class MediaInfo {
     this.uploadDate,
     this.publishedAt,
     this.viewCount,
+    this.availableAt,
     this.rawJson,
     DateTime? fetchedAt,
   }) : fetchedAt = fetchedAt ?? DateTime.now();
@@ -100,6 +101,18 @@ class MediaInfo {
 
   /// 앱 안에서 재생할 수 있는지(영상 스트림과 소리 스트림이 둘 다 있어야 한다).
   bool get canPlay => videoStreams.isNotEmpty && previewAudioUrl != null;
+
+  /// 스트림 주소가 열리는 시각. 유튜브가 광고 길이(5초 안팎)만큼 지나야 열리는 주소를 줄 때가 있고, 그 전에는 403 이다.
+  final DateTime? availableAt;
+
+  /// 이 정보에서 [url] 과 같은 파일(화질·언어까지 같은 스트림)을 가리키는 주소. 없으면 null.
+  String? addressLike(String url) => [
+    for (final v in videoStreams) v.url,
+    ?previewAudioUrl,
+    ?alternateAudioUrl,
+    ?m4aAudioUrl,
+    ?opusAudioUrl,
+  ].where((other) => isSameStream(url, other)).firstOrNull;
 
   /// 올린 날짜(YYYYMMDD). 저장하는 파일의 태그에 적는다.
   final String? uploadDate;
@@ -147,6 +160,7 @@ class MediaInfo {
       uploadDate: j['upload_date'] as String?,
       publishedAt: videoPublishedAt(j),
       viewCount: (j['view_count'] as num?)?.round(),
+      availableAt: streamsAvailableAt(rawFormats),
       id: (j['id'] ?? '').toString(),
       title: (j['title'] ?? '(제목 없음)').toString(),
       uploader: (j['uploader'] ?? j['channel'] ?? '').toString(),
@@ -197,6 +211,10 @@ class PlaylistEntry {
 
   /// 지금 생방송 중이거나 아직 시작하지 않은 방송(끝이 없어서 받을 수 없다).
   final bool isLive;
+
+  PlaylistEntry withPublished(DateTime time) => withStatsFrom(
+    PlaylistEntry(id: id, title: title, url: url, publishedAt: time),
+  );
 
   PlaylistEntry withStatsFrom(PlaylistEntry video) => PlaylistEntry(
     id: id,

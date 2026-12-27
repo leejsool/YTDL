@@ -9,6 +9,7 @@ import '../util/oembed.dart';
 import '../util/watch_info.dart';
 import '../util/youtube_comments.dart';
 import '../util/youtube_hot.dart';
+import '../util/youtube_player.dart';
 import '../util/youtube_search.dart';
 import 'audio_cache.dart';
 import 'gain_args.dart';
@@ -49,6 +50,11 @@ abstract class Backend {
   Future<void> setInfoStandby(bool enabled, {bool playback = false}) async {
     await standby?.configure(enabled ? playback : null);
   }
+
+  final _player = PlayerLookup();
+
+  /// 엔진 없이 유튜브에 바로 묻는 가장 빠른 조회(재생용). 안 되면 null 이고, 카탈로그가 아래 조회로 넘어간다.
+  Future<MediaInfo?> fetchDirectInfo(String url) => _player.fetch(url);
 
   /// 재생에만 쓰는 빠른 조회. 사용할 수 없으면 카탈로그에서 전체 조회로 복구한다.
   Future<MediaInfo?> fetchPlaybackInfo(String url) => withEngine(() async {
@@ -124,6 +130,10 @@ abstract class Backend {
   /// 유튜브가 이 영상 옆에 보여 주는 관련 영상. 추천을 만들 때 쓴다.
   Future<List<PlaylistEntry>> relatedVideos(String id) async =>
       (await watchDetails(id)).related;
+
+  /// 영상을 올린 시각. 바로 묻는 조회([fetchDirectInfo])의 응답에는 없어서 시청 페이지에서 읽는다.
+  Future<DateTime?> publishedAt(String id) async =>
+      (await watchDetails(id)).published;
 
   /// 개인 기록과 상관없는 인기 영상을 읽는다. 테스트에서 바꿔 끼운다.
   Future<List<PlaylistEntry>> loadHotVideos() => fetchHotVideos();

@@ -314,12 +314,28 @@ class PlaybackPageState extends State<PlaybackPage> {
           return;
         }
       });
+      if (_current!.publishedAt == null) unawaited(_addPublished(gen, info.id));
     } catch (e) {
       if (mounted && gen == _playGen) {
         _dropPrepared();
         setState(() => _playError = _message(e));
       }
     }
+  }
+
+  /// 링크로 연 영상은 올린 시각을 모른 채 시작한다. 어차피 읽는 시청 페이지에서 알게 되면 채운다.
+  Future<void> _addPublished(int gen, String id) async {
+    final DateTime? published;
+    try {
+      published = await widget.catalog.backend.publishedAt(id);
+    } catch (_) {
+      return; // 없어도 재생에는 상관없다.
+    }
+    if (published == null || !mounted || gen != _playGen) return;
+    final video = _current!;
+    setState(() => _current = video.withPublished(published!));
+    // 그사이 재생이력에 남았으면 거기에도 채운다.
+    if (_same(video, _library.history.firstOrNull)) _library.watched(_current!);
   }
 
   void _close() {

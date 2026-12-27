@@ -1,9 +1,11 @@
-// 재생 중에 유튜브가 주소를 거절해 새 주소로 다시 열 때, 보던 곳에서 이어지고 영상·소리가 맞는지 확인한다.
+// 재생 중에 유튜브가 주소를 거절해 새 주소로 이어 볼 때, 보던 곳에서 이어지고 영상·소리가 맞는지 확인한다.
+// 새 주소가 같은 파일이면 다시 열지 않고 바꿔 끼워야 하고, 다른 파일이면 보던 곳부터 다시 연다.
 // 유튜브처럼 나눠 둔 영상·소리를 가짜 서버로 주면서 첫 주소의 뒷부분만 거절하거나(403) 계속 실패하게(503) 한다.
 // 네트워크는 필요 없고, 엔진(ffmpeg)이 %LOCALAPPDATA%\YTDL\bin 에 받아져 있어야 한다. 앱 창을 띄운다.
 //
 //   flutter test integration_test/reopen_sync_test.dart -d windows
 //
+//   "--dart-define=ONLY=video 403 same"        하나만(아래 목록 참고)
 //   --dart-define=DELAY=8                      새 주소를 받는 데 걸리는 시간(초)
 //   --dart-define=MPV_LOG=C:/myapp/tmp/reopen   mpv 기록을 파일로(번호와 .log 가 붙는다)
 //
@@ -24,6 +26,9 @@ import 'package:ytdl/widgets/stream_player.dart';
 
 const _mpvLog = String.fromEnvironment('MPV_LOG');
 
+/// 하나만 돌릴 때: 'video 403', 'video 503', 'audio 403', 'video 403 same' …
+const _only = String.fromEnvironment('ONLY');
+
 /// 새 주소를 받는 데 걸리는 시간(초). 거절된 뒤의 전체 조회는 20초 넘게 걸리기도 한다.
 const _delay = int.fromEnvironment('DELAY', defaultValue: 25);
 
@@ -34,9 +39,12 @@ class _FakeYoutube {
   }
   final HttpServer _server;
   final Map<String, List<int>> files;
-  int? Function(String kind, int generation, int from) refuse = (_, _, _) => null;
+  int? Function(String kind, int generation, int to) refuse = (_, _, _) => null;
 
-  String url(String kind, int generation) => 'http://127.0.0.1:${_server.port}/$kind/$generation';
+  /// [same] 이면 유튜브 주소처럼 같은 파일임을 알 수 있는 값을 붙인다.
+  String url(String kind, int generation, {bool same = false}) =>
+      'http://127.0.0.1:${_server.port}/$kind/$generation'
+      '${same ? '?itag=${kind == 'video' ? 136 : 140}&clen=${files[kind]!.length}&lmt=1' : ''}';
 
   Future<void> _handle(HttpRequest req) async {
     final kind = req.uri.pathSegments[0];
@@ -44,13 +52,13 @@ class _FakeYoutube {
     final from = int.parse(range.group(1)!);
     final res = req.response;
     try {
-      final refused = refuse(kind, int.parse(req.uri.pathSegments[1]), from);
+      final file = files[kind]!;
+      final end = min(int.parse(range.group(2)!), file.length - 1);
+      final refused = refuse(kind, int.parse(req.uri.pathSegments[1]), end);
       if (refused != null) {
         res.statusCode = refused;
         return;
       }
-      final file = files[kind]!;
-      final end = min(int.parse(range.group(2)!), file.length - 1);
       res
         ..statusCode = HttpStatus.partialContent
         ..contentLength = end - from + 1
@@ -108,21 +116,31 @@ void main() {
   });
   tearDownAll(() => dir.deleteSync(recursive: true));
 
-  for (final (kind, status) in [('video', 403), ('video', 503), ('audio', 403)]) {
-    testWidgets('재생 중 $kind $status 뒤에도 보던 곳에서 맞춰 이어진다', (tester) async {
+  for (final (kind, status, same) in [
+    ('video', 403, false),
+    ('video', 503, false),
+    ('audio', 403, false),
+    ('video', 403, true),
+    ('audio', 403, true),
+    ('video,audio', 403, true),
+  ]) {
+    if (_only.isNotEmpty && _only != '$kind $status${same ? ' same' : ''}') continue;
+    testWidgets('재생 중 $kind $status 뒤에도 보던 곳에서 맞춰 이어진다${same ? '(같은 파일은 다시 열지 않는다)' : ''}', (tester) async {
       final relay = _FakeYoutube(await HttpServer.bind(InternetAddress.loopbackIPv4, 0), files);
-      // 첫 주소는 첫 조각(4MB)만 주고 그 뒤는 거절한다.
-      relay.refuse = (k, generation, from) => k == kind && generation == 1 && from > 0 ? status : null;
+      // 첫 주소는 앞부분(4MB)만 주고 그 뒤는 거절한다. 유튜브처럼 요청의 끝이 넘어가면 통째로 거절한다.
+      relay.refuse = (k, generation, to) =>
+          kind.split(',').contains(k) && generation == 1 && to >= 4 * 1024 * 1024 ? status : null;
+      var reloads = 0;
       MediaInfo info(int generation) => MediaInfo(
         id: 'test',
         title: '시험',
         uploader: '',
         url: 'https://www.youtube.com/watch?v=test',
         durationSeconds: 90,
-        previewAudioUrl: relay.url('audio', generation),
+        previewAudioUrl: relay.url('audio', generation, same: same),
         videoStreams: [
           VideoStream(
-            url: relay.url('video', generation),
+            url: relay.url('video', generation, same: same),
             height: 720,
             width: 1280,
             vcodec: 'avc1.64001f',
@@ -146,6 +164,7 @@ void main() {
             child: StreamPlayer(
               info: info(1),
               reload: () async {
+                reloads++;
                 log('${clock.elapsedMilliseconds} 새 주소 요청 (위치 ${player!.state.position})');
                 await Future<void>.delayed(const Duration(seconds: _delay));
                 log('${clock.elapsedMilliseconds} 새 주소 받음 (위치 ${player!.state.position})');
@@ -187,9 +206,13 @@ void main() {
         if (sync != null && player!.state.playing && sync.abs() > worst.abs()) worst = sync;
         await tester.pump(const Duration(milliseconds: 100));
       }
-      log('결과 $kind $status: 소리만 난 시간 ${alone}ms, 다시 연 횟수 ${StreamPlayer.debugRecoveries - before}, '
+      log('결과 $kind $status${same ? ' same' : ''}: 새 주소 받기 $reloads번, 끝 위치 ${highest.toStringAsFixed(1)}초, 소리만 난 시간 ${alone}ms, 다시 연 횟수 ${StreamPlayer.debugRecoveries - before}, '
           '뒤로 돌아간 최대 ${back.toStringAsFixed(2)}초, 가장 큰 어긋남 ${(worst * 1000).round()}ms');
-      expect(StreamPlayer.debugRecoveries - before, 1, reason: '새 주소로 한 번 다시 열어야 한다');
+      expect(reloads, 1);
+      expect(StreamPlayer.debugRecoveries - before, same ? 0 : 1,
+          reason: same ? '같은 파일이면 다시 열지 않아야 한다' : '새 주소로 한 번 다시 열어야 한다');
+      // 첫 주소로는 11초쯤까지만 볼 수 있다.
+      expect(highest, greaterThan(20), reason: '새 주소를 받은 뒤 이어서 재생해야 한다');
       expect(player!.state.playing, isTrue);
       expect(alone, lessThan(700), reason: '영상 없이 소리만 가면 안 된다');
       expect(back, lessThan(1), reason: '보던 곳에서 이어야 한다');

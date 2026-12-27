@@ -47,6 +47,7 @@ main 에 push 하거나 PR 을 열면 GitHub Actions(`ci.yml`, ubuntu)가 `flutt
 | `lib/backend/` | `Backend` 추상 클래스와 플랫폼별 구현. yt-dlp·ffmpeg 인자는 `*_args.dart` 에서 두 플랫폼이 공유. 검색 캐시(`search_cache.dart`)와 받아 둔 소리(`audio_cache.dart`)는 플랫폼과 상관없어 따로 두고 `Backend` 가 감싼다 |
 | `lib/util/youtube_http.dart` | 유튜브 요청 공통: User-Agent, GET/내부 API POST, 시간·크기 제한, `ytInitialData`·클라이언트 버전 읽기. 유튜브가 바뀌면 여기부터 본다 |
 | `lib/util/youtube_search.dart`, `youtube_comments.dart`, `watch_info.dart`, `oembed.dart` | 검색·댓글·시청 정보·간단 정보의 응답 파싱 |
+| `lib/util/youtube_player.dart` | 재생할 때 yt-dlp 를 거치지 않고 유튜브에 직접 묻는 조회. 안 되면 `VideoCatalog` 가 yt-dlp 로 넘어간다. 클라이언트 값(`VISIONOS`, 어린이용은 `IOS_PRODUCER`)은 yt-dlp 의 `visionos`·`ios_producer` 정의를 따른다 |
 | `lib/util/youtube_hot.dart` | 둘러보기의 인기 영상(게임 인기 급상승, 한국 인기곡, 이번 주 조회수순 검색) 모으기 |
 | `lib/util/stream_proxy.dart` | mpv 가 거치는 127.0.0.1 중계 서버 |
 | `android/app/src/main/kotlin/.../MainActivity.kt` | Android 플랫폼 채널(youtubedl-android, MediaStore, PiP) |

@@ -16,18 +16,27 @@ class VideoCatalog {
   bool _prepared = false;
   bool? _standby;
 
+  /// 바로 묻는 조회가 되고 있는지(마지막 결과).
+  bool _direct = true;
+
   Future<void> prepare(SetupCallback onStatus) =>
       ready = backend.prepare(onStatus).then((_) {
         _prepared = true;
-        setStandby(_standby);
+        _applyStandby();
       });
 
   /// 화면이 보이고 엔진 준비가 끝난 뒤에만 현재 탭용 프로세스를 둔다.
   void setStandby(bool? playback) {
     _standby = playback;
+    _applyStandby();
+  }
+
+  /// 재생 탭에서도 바로 묻는 조회가 되면 엔진은 시작에 쓰이지 않는다. 그때는 재생 중에 새 주소를 받는
+  /// 전체 조회를 기다리게 두고, 안 되면 재생용 조회를 기다리게 둔다.
+  void _applyStandby() {
     if (_prepared) {
       unawaited(
-        backend.setInfoStandby(playback != null, playback: playback == true),
+        backend.setInfoStandby(_standby != null, playback: _standby == true && !_direct),
       );
     }
   }
@@ -43,13 +52,11 @@ class VideoCatalog {
     return info;
   }
 
+  /// 재생할 정보. 바로 묻는 조회는 엔진이 필요 없어서, 엔진 준비나 진행 중인 전체 조회를 기다리지 않는다.
   Future<MediaInfo> play(String url) async {
-    await ready;
     final key = keyOf(url);
     final full = cached(url);
     if (full != null) return full;
-    final pending = _pending[key];
-    if (pending != null) return pending;
     final info = _playback[key];
     if (info != null &&
         DateTime.now().difference(info.fetchedAt).inMinutes < 30) {
@@ -60,14 +67,16 @@ class VideoCatalog {
 
   Future<MediaInfo> _open(String key, String url) async {
     try {
-      MediaInfo? info;
-      try {
-        info = await backend.fetchPlaybackInfo(url);
-      } on Exception {
-        // 일부 영상이나 엔진 버전은 간소화한 조회를 지원하지 않는다.
+      var info = await _tryLookup(key, () => backend.fetchDirectInfo(url));
+      if (_direct != (info != null)) {
+        _direct = info != null;
+        _applyStandby();
       }
-      if (info == null || !info.canPlay || info.id != key) {
-        return await fetch(url);
+      if (info == null) {
+        await ready;
+        if (cached(url) != null || _pending.containsKey(key)) return await fetch(url);
+        info = await _tryLookup(key, () => backend.fetchPlaybackInfo(url));
+        if (info == null) return await fetch(url);
       }
       // 다운로드의 화질·언어 선택에 필요한 전체 형식 목록을 덮어쓰지 않는다.
       _playback.remove(key);
@@ -75,6 +84,16 @@ class VideoCatalog {
       return _playback[key] = info;
     } finally {
       unawaited(_opening.remove(key));
+    }
+  }
+
+  /// 재생할 수 있는 결과만 돌려준다. 일부 영상이나 엔진 버전은 간소화한 조회를 지원하지 않는다.
+  Future<MediaInfo?> _tryLookup(String key, Future<MediaInfo?> Function() load) async {
+    try {
+      final info = await load();
+      return info != null && info.canPlay && info.id == key ? info : null;
+    } on Exception {
+      return null;
     }
   }
 

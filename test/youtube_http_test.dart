@@ -9,7 +9,7 @@ import 'package:ytdl/util/youtube_http.dart';
 class _Server {
   late final HttpServer _server;
   final requests =
-      <({String method, String? agent, String? type, String body})>[];
+      <({String method, String? agent, String? type, String? client, String body})>[];
   Future<void> Function(HttpResponse response) handler = (res) async {
     res.write('ok');
     await res.close();
@@ -22,6 +22,7 @@ class _Server {
         method: req.method,
         agent: req.headers.value(HttpHeaders.userAgentHeader),
         type: req.headers.contentType?.mimeType,
+        client: req.headers.value('X-YouTube-Client-Name'),
         body: await utf8.decoder.bind(req).join(),
       ));
       await handler(req.response);
@@ -99,6 +100,22 @@ void main() {
       expect(req.method, 'POST');
       expect(req.type, 'application/json');
       expect(jsonDecode(req.body)['continuation'], 'TOKEN');
+    });
+
+    test('직접 만든 본문과 머리말로도 POST 한다', () async {
+      await youtubeText(
+        server.uri,
+        body: '{"videoId":"x"}',
+        headers: {'X-YouTube-Client-Name': '101'},
+        userAgent: 'agent',
+        timeout: const Duration(seconds: 5),
+      );
+      final req = server.requests.single;
+      expect(req.method, 'POST');
+      expect(req.type, 'application/json');
+      expect(req.agent, 'agent');
+      expect(req.client, '101');
+      expect(req.body, '{"videoId":"x"}');
     });
 
     test('User-Agent 를 null 로 주면 Dart 기본값을 쓴다', () async {

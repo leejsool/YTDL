@@ -130,9 +130,10 @@ void main() {
     expect(headers['content-range'], 'bytes 0-${data.length - 1}/${data.length}');
     expect(body.length, data.length);
     expect(body, data);
-    // 4MB 씩 나눠 요청하고, 끊긴 곳에서는 받은 데까지에서 이어 요청했다.
-    expect(ranges.first, 'bytes=0-${StreamProxy.chunkSize - 1}');
-    expect(ranges, contains('bytes=${1536 * 1024}-${StreamProxy.chunkSize - 1}'));
+    // 맨 앞은 작게, 그 뒤로는 4MB 씩 나눠 요청하고, 끊긴 곳에서는 받은 데까지에서 이어 요청했다.
+    expect(ranges.first, 'bytes=0-${StreamProxy.firstChunk - 1}');
+    expect(ranges, contains('bytes=${StreamProxy.firstChunk}-${StreamProxy.chunkSize - 1}'));
+    expect(ranges, contains('bytes=${StreamProxy.firstChunk + 1536 * 1024}-${StreamProxy.chunkSize - 1}'));
     expect(ranges, contains('bytes=${StreamProxy.chunkSize}-${2 * StreamProxy.chunkSize - 1}'));
   });
 
@@ -179,6 +180,145 @@ void main() {
     expect((await _get(url, range: 'bytes=0-')).$1, HttpStatus.forbidden);
     expect(await refused, url);
     expect((await _get('http://127.0.0.1:${Uri.parse(url).port}/nope')).$1, HttpStatus.notFound);
+  });
+
+  group('앞부분만 열린 주소', () {
+    // 유튜브처럼 요청한 범위의 끝이 열린 데([open])를 넘으면 통째로 거절한다. /new 는 온전한 주소.
+    const open = 1100000;
+    late HttpServer server;
+    final asked = <String>[];
+    final refused = <String>[];
+    late StreamSubscription<String> sub;
+
+    setUp(() async {
+      asked.clear();
+      refused.clear();
+      sub = proxy.refused.listen(refused.add);
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        final m = RegExp(r'bytes=(\d+)-(\d+)').firstMatch(req.headers.value('range')!)!;
+        final from = int.parse(m[1]!), to = int.parse(m[2]!).clamp(0, data.length - 1);
+        final path = req.uri.pathSegments.first;
+        asked.add('$path $from-$to');
+        final res = req.response;
+        if (path == 'old' && to >= open) {
+          res.statusCode = HttpStatus.forbidden;
+        } else {
+          res.statusCode = HttpStatus.partialContent;
+          res.headers.set('content-range', 'bytes $from-$to/${data.length}');
+          res.contentLength = to - from + 1;
+          res.add(Uint8List.sublistView(data, from, to + 1));
+        }
+        await res.close();
+      });
+    });
+    tearDown(() async {
+      await sub.cancel();
+      await server.close(force: true);
+    });
+    String address(String path) => 'http://127.0.0.1:${server.port}/$path?clen=${data.length}&itag=140&lmt=1';
+
+    test('열린 데까지 받으면서 새 주소를 기다렸다가 끊김 없이 이어 보낸다', () async {
+      final calls = <(String, bool)>[];
+      final fresh = Completer<StreamSource?>();
+      final url = proxy.register(address('old'), renew: (old, {required started}) {
+        calls.add((old, started));
+        return fresh.future;
+      });
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final req = await client.getUrl(Uri.parse(url));
+      req.headers.set('range', 'bytes=0-');
+      final body = BytesBuilder(copy: false);
+      var waited = false;
+      await for (final part in await req.close()) {
+        body.add(part);
+        // 열린 앞부분은 새 주소가 오기 전에 (작은 조각 하나 안쪽까지) 다 온다.
+        if (!waited && body.length > open - 128 * 1024) {
+          waited = true;
+          Timer(const Duration(milliseconds: 600), () => fresh.complete((url: address('new'), openAt: null)));
+        }
+      }
+      expect(waited, isTrue);
+      expect(body.takeBytes(), data);
+      expect(calls, [(address('old'), true)]);
+      expect(refused, isEmpty);
+      expect(asked.first, 'old 0-${StreamProxy.firstChunk - 1}');
+      // 새 주소로는 다시 크게 요청한다.
+      expect(asked.last, startsWith('new ${2 * StreamProxy.chunkSize}-'));
+    });
+
+    test('뒤쪽으로 건너뛰면 새 주소를 받아 그 자리부터 보내고, 다음 요청은 새 주소를 바로 쓴다', () async {
+      var calls = 0;
+      final url = proxy.register(address('old'), renew: (_, {required started}) async {
+        expect(started, isFalse);
+        calls++;
+        return (url: address('new'), openAt: null);
+      });
+      final results = await Future.wait([
+        _get(url, range: 'bytes=5000000-5000099'),
+        _get(url, range: 'bytes=7000000-7000099'),
+      ]);
+      expect(results[0].$3, data.sublist(5000000, 5000100));
+      expect(results[1].$3, data.sublist(7000000, 7000100));
+      asked.clear();
+      expect((await _get(url, range: 'bytes=6000000-6000099')).$3, data.sublist(6000000, 6000100));
+      expect(asked, ['new 6000000-6000099']);
+      expect(calls, inInclusiveRange(1, 2));
+      expect(refused, isEmpty);
+    });
+
+    test('새 주소를 못 받으면 열린 데까지 보내고 거절됐다고 알린다', () async {
+      for (final renew in <RenewSource>[
+        (_, {required started}) async => null,
+        (_, {required started}) async => throw const HttpException('조회 실패'),
+      ]) {
+        refused.clear();
+        final url = proxy.register(address('old'), renew: renew);
+        var got = 0;
+        final client = HttpClient();
+        final req = await client.getUrl(Uri.parse(url));
+        req.headers.set('range', 'bytes=0-');
+        try {
+          await for (final part in await req.close()) {
+            got += part.length;
+          }
+        } on HttpException {
+          // 다 보내지 못하고 끊었다.
+        }
+        client.close(force: true);
+        expect(got, inInclusiveRange(open - 128 * 1024, open));
+        await Future<void>.delayed(Duration.zero);
+        expect(refused, [url]);
+      }
+    });
+  });
+
+  test('아직 열리지 않은 주소는 열릴 때까지 다시 확인한다', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final opens = DateTime.now().add(const Duration(seconds: 1));
+    server.listen((req) async {
+      if (DateTime.now().isBefore(opens)) {
+        req.response.statusCode = 403;
+      } else {
+        req.response.add([1, 2, 3]);
+      }
+      await req.response.close();
+    });
+    final refused = <String>[];
+    final sub = proxy.refused.listen(refused.add);
+    addTearDown(sub.cancel);
+    final url = proxy.register(
+      'http://127.0.0.1:${server.port}/later?clen=3',
+      preconnect: true,
+      openAt: opens.add(const Duration(seconds: 3)),
+    );
+    final took = Stopwatch()..start();
+    expect((await _get(url, range: 'bytes=0-')).$3, [1, 2, 3]);
+    // 알려 준 시각까지 기다리지 않고 열리는 대로 쓴다.
+    expect(took.elapsed, lessThan(const Duration(seconds: 3)));
+    expect(refused, isEmpty);
   });
 
   test('일시적인 403은 같은 범위로 재시도하고 범위 오류는 만료로 알리지 않는다', () async {

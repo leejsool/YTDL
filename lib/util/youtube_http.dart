@@ -4,7 +4,7 @@ import 'dart:io';
 
 /// 유튜브 공개 페이지(검색·시청·oEmbed)와 내부 API(youtubei) 요청을 한 곳에서 한다.
 /// 유튜브가 응답 형식이나 요구 사항을 바꾸면 이 파일과 각 파서(`youtube_search.dart`,
-/// `youtube_comments.dart`, `watch_info.dart`)만 보면 된다.
+/// `youtube_comments.dart`, `watch_info.dart`, `youtube_player.dart`)만 보면 된다.
 
 /// 공개 페이지를 읽을 때 쓰는 PC 브라우저 User-Agent. 이게 없으면 유튜브가 다른 형태의 페이지를 준다.
 const youtubeWebAgent =
@@ -38,7 +38,7 @@ String innertubeBody(InnertubeCursor cursor) => jsonEncode({
   'continuation': cursor.token,
 });
 
-/// [uri] 를 요청하고 응답을 [read] 로 읽는다. [continuation] 이 있으면 내부 API 에 POST 한다.
+/// [uri] 를 요청하고 응답을 [read] 로 읽는다. [continuation] 이나 [body](JSON)가 있으면 내부 API 에 POST 한다.
 ///
 /// - 200 이 아니면 [HttpException]
 /// - 연결부터 다 읽을 때까지 [timeout] 을 넘으면 [TimeoutException]
@@ -48,18 +48,23 @@ Future<T> youtubeResponse<T>(
   Future<T> Function(HttpClientResponse response) read, {
   required Duration timeout,
   InnertubeCursor? continuation,
+  String? body,
+  Map<String, String> headers = const {},
   String? userAgent = youtubeWebAgent,
 }) async {
+  final post = body ?? (continuation == null ? null : innertubeBody(continuation));
   final client = HttpClient();
   if (userAgent != null) client.userAgent = userAgent;
   Future<T> load() async {
     final HttpClientRequest request;
-    if (continuation == null) {
+    if (post == null) {
       request = await client.getUrl(uri);
+      headers.forEach(request.headers.set);
     } else {
       request = await client.postUrl(uri);
+      headers.forEach(request.headers.set);
       request.headers.contentType = ContentType.json;
-      request.write(innertubeBody(continuation));
+      request.write(post);
     }
     final response = await request.close();
     if (response.statusCode != HttpStatus.ok) {
@@ -83,21 +88,25 @@ Future<String> youtubeText(
   required Duration timeout,
   int maxChars = 5 * 1024 * 1024,
   InnertubeCursor? continuation,
+  String? body,
+  Map<String, String> headers = const {},
   String? userAgent = youtubeWebAgent,
 }) => youtubeResponse(
   uri,
   (response) async {
-    final body = StringBuffer();
+    final text = StringBuffer();
     await for (final part in response.transform(utf8.decoder)) {
-      body.write(part);
-      if (body.length > maxChars) {
+      text.write(part);
+      if (text.length > maxChars) {
         throw FormatException('응답이 너무 큽니다', uri.toString());
       }
     }
-    return body.toString();
+    return text.toString();
   },
   timeout: timeout,
   continuation: continuation,
+  body: body,
+  headers: headers,
   userAgent: userAgent,
 );
 

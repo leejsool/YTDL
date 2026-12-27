@@ -52,14 +52,19 @@ void main() {
       },
     });
     final html =
+        '"microformat":{"publishDate":"2014-11-10T06:05:55-08:00"} '
         '"INNERTUBE_CLIENT_VERSION":"v1" var ytInitialData = $json;</script>';
     final page = parseWatchDetails(html);
     expect(page.icon, 'https://yt3.ggpht.com/picture');
     expect(page.comments, cursor);
     expect(page.commentState, CommentState.open);
+    expect(page.published!.toUtc(), DateTime.utc(2014, 11, 10, 14, 5, 55));
     final none = parseWatchDetails(
-      html.replaceAll('comments-section', 'disabled'),
+      html
+          .replaceAll('comments-section', 'disabled')
+          .replaceAll('publishDate', 'x'),
     );
+    expect(none.published, isNull);
     expect(none.comments, isNull);
     expect(none.commentState, CommentState.unsupported);
   });

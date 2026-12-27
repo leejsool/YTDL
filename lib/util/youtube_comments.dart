@@ -25,6 +25,7 @@ typedef WatchDetails = ({
   CommentCursor? comments,
   CommentState commentState,
   List<PlaylistEntry> related,
+  DateTime? published,
 });
 typedef VideoComment = ({
   String id,
@@ -71,6 +72,8 @@ Future<WatchDetails> _loadWatch(String id) async {
   }
 }
 
+final _publishDate = RegExp(r'"publishDate"\s*:\s*"([^"]+)"');
+
 String? _token(Map item) {
   final token =
       item['continuationItemRenderer']?['continuationEndpoint']?['continuationCommand']?['token'];
@@ -114,6 +117,7 @@ WatchDetails parseWatchDetails(String html) {
     related: parseRelatedVideos(
       watch?['secondaryResults']?['secondaryResults']?['results'],
     ),
+    published: DateTime.tryParse(_publishDate.firstMatch(html)?.group(1) ?? '')?.toLocal(),
   );
 }
 
